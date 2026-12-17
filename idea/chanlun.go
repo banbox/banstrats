@@ -47,93 +47,90 @@ type CLMore struct {
 func CL01(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	bigTf := "2h"
 	return &strat.TradeStrat{
-		RunTimeFrames: []string{"15m"},
-		WarmupNum:     300,
-		OnStartUp: func(s *strat.StratJob) {
-			m := &CLMore{
-				Main: &ta.CGraph{},
-				Big:  &ta.CGraph{},
-			}
-			m.Big.OnPen = func(p *ta.CPen, evt int) {
-				if evt != ta.EvtNew {
-					return
-				}
-				m.bPen = p
-				if p.Dirt*m.bSubMa > 0 {
-					m.bDirt = p.Dirt
-				} else {
-					m.bDirt = 0
-				}
-			}
-			m.Main.OnPen = func(p *ta.CPen, evt int) {
-				if evt != ta.EvtNew {
-					return
-				}
-				m.pen = p
-			}
-			s.More = m
+		Spec: strat.Spec{
+			RunTimeFrames: []string{"15m"},
+			WarmupNum:     300,
 		},
-		OnPairInfos: func(s *strat.StratJob) []*strat.PairSub {
-			return []*strat.PairSub{
-				//{"_cur_", smlTf, 30},
-				{Pair: "_cur_", TimeFrame: bigTf, WarmupNum: 300},
-			}
-		},
-		OnData: strat.RouteData(strat.DataHandlers{
-			Info: func(s *strat.StratJob, data strat.DataEvent) {
-				if data.TimeFrame == bigTf {
-					e := strat.Envs[s.Symbol.Symbol+"_"+bigTf]
-					if e != nil {
-						m, _ := s.More.(*CLMore)
-						m.Big.AddBar(e)
-						m.Big.Parse()
-						ma5 := ta.SMA(e.Close, 5)
-						m.bSubMa = e.Close.Get(0) - ma5.Get(0)
+		Handlers: strat.Handlers{
+			OnStartUp: func(s *strat.StratJob) {
+				m := &CLMore{
+					Main: &ta.CGraph{},
+					Big:  &ta.CGraph{},
+				}
+				m.Big.OnPen = func(p *ta.CPen, evt int) {
+					if evt != ta.EvtNew {
+						return
+					}
+					m.bPen = p
+					if p.Dirt*m.bSubMa > 0 {
+						m.bDirt = p.Dirt
+					} else {
+						m.bDirt = 0
 					}
 				}
+				m.Main.OnPen = func(p *ta.CPen, evt int) {
+					if evt != ta.EvtNew {
+						return
+					}
+					m.pen = p
+				}
+				s.More = m
 			},
-			Main: func(s *strat.StratJob, _ strat.DataEvent) {
-				e := s.Env
-				m, _ := s.More.(*CLMore)
-				m.Main.AddBar(e)
-				m.Main.Parse()
-				atr := ta.ATR(e.High, e.Low, e.Close, 14)
-				rsi := ta.RSI(e.Close, 14)
-				if m.Main.OnPoint == nil {
-					m.Main.OnPoint = func(p *ta.CPoint, evt int) {
-						if evt != ta.EvtNew {
-							return
+			OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
+				return []*strat.DataSub{
+					s.Feeds().Ref("_cur_", bigTf, 300),
+				}
+			},
+			OnData: strat.RouteData(strat.DataHandlers{
+				Info: func(s *strat.StratJob, data *strat.DataEvent) {
+					if data.TimeFrame == bigTf {
+						e := data.Env
+						if e != nil {
+							m, _ := s.More.(*CLMore)
+							m.Big.AddBar(e)
+							m.Big.Parse()
+							ma5 := ta.SMA(e.Close, 5)
+							m.bSubMa = e.Close.Get(0) - ma5.Get(0)
 						}
-						var ods []*ormo.InOutOrder
-						if p.Dirt < 0 {
-							ods = s.LongOrders
-						} else if p.Dirt > 0 {
-							ods = s.ShortOrders
-						} else {
-							return
-						}
-						if len(ods) == 0 {
-							if p.Dirt*m.bDirt < 0 && rsi.Get(0) > 60 {
-								// 当前周期笔方向与大周期笔方向不一致
-								atrVal := atr.Get(0)
-								s.OpenOrder(&strat.EnterReq{
-									Tag:           fmt.Sprintf("op%v", m.bDirt),
-									Short:         m.bDirt < 0,
-									StopLossVal:   atrVal * 2.5,
-									TakeProfitVal: atrVal * 2.5,
-									Log:           true,
-								})
+					}
+				},
+				Main: func(s *strat.StratJob, _ *strat.DataEvent) {
+					e := s.Env
+					m, _ := s.More.(*CLMore)
+					m.Main.AddBar(e)
+					m.Main.Parse()
+					atr := ta.ATR(e.High, e.Low, e.Close, 14)
+					rsi := ta.RSI(e.Close, 14)
+					if m.Main.OnPoint == nil {
+						m.Main.OnPoint = func(p *ta.CPoint, evt int) {
+							if evt != ta.EvtNew {
+								return
 							}
-						} else {
-							s.CloseOrders(&strat.ExitReq{
-								Tag:  "exit",
-								Dirt: int(m.bDirt),
-								Log:  true,
-							})
+							var ods []*ormo.InOutOrder
+							if p.Dirt < 0 {
+								ods = s.Orders().List(strat.Long)
+							} else if p.Dirt > 0 {
+								ods = s.Orders().List(strat.Short)
+							} else {
+								return
+							}
+							if len(ods) == 0 {
+								if p.Dirt*m.bDirt < 0 && rsi.Get(0) > 60 {
+									// 当前周期笔方向与大周期笔方向不一致
+									atrVal := atr.Get(0)
+									enterSide := strat.Long
+									if m.bDirt < 0 {
+										enterSide = strat.Short
+									}
+									s.Enter(enterSide, strat.Tag(fmt.Sprintf("op%v", m.bDirt)), strat.StopLossDist(atrVal*2.5), strat.TakeProfitDist(atrVal*2.5))
+								}
+							} else {
+								s.Exit(strat.Tag("exit"), strat.OnSide(strat.Side(int(m.bDirt))))
+							}
 						}
 					}
-				}
-			},
-		}),
+				},
+			}),
+		},
 	}
 }

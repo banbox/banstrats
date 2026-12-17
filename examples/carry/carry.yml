@@ -1,8 +1,9 @@
-# Overlay for an existing database/exchange/account configuration (Binance-style spot + USDT-M
-# perpetuals). Short the rich perpetual basis against long spot, never short spot.
+# Overlay for an existing database/account configuration (Binance spot + USDT-M perpetuals).
+# Short the rich perpetual basis against long spot, never short spot.
 # Needs spot and perpetual klines plus funding_rate data in the database for the backtest window.
-market_type: linear
-extra_markets: [spot]
+markets:
+  crypto: {venue: binance, type: linear, kind: perp, quote: USDT}
+  crypto_spot: {profile: crypto, venue: binance, type: spot, quote: USDT}
 run_timeframes: [1h]
 pairs: ['BTC/USDT', 'BTC/USDT:USDT', 'ETH/USDT', 'ETH/USDT:USDT']
 data:

@@ -1,7 +1,8 @@
 package rpc_ai
 
 import (
-	"github.com/banbox/banbot/biz"
+	"github.com/banbox/banbot/biz/dataio"
+	"github.com/banbox/banbot/data/feaserver"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banexg"
 	"github.com/banbox/banexg/errs"
@@ -26,23 +27,27 @@ type CodeState struct {
 	envBig *banta.BarEnv
 }
 
-func pubFeaBase(exsList []*orm.ExSymbol, req *biz.SubReq, task *GenFeaTask) error {
+// HistRunner 在请求对应的运行时上回放历史序列（通常是用请求的交易所/市场构造运行时依赖后调用dataio.RunHistSeries）。
+// 引擎不再提供全局运行时，需由嵌入feaserver.DataServer的宿主进程提供。
+type HistRunner func(req *feaserver.SubReq, args *dataio.RunHistSeriesArgs) *errs.Error
+
+func pubFeaBase(run HistRunner, exsList []*orm.Instrument, req *feaserver.SubReq, task *GenFeaTask) error {
 	var states = make(map[string]*CodeState)
 	for _, exs := range exsList {
 		states[exs.Symbol] = &CodeState{
 			env: &banta.BarEnv{
 				TimeFrame:  task.TfSml,
 				TFMSecs:    task.TfMSecs,
-				Exchange:   exs.Exchange,
-				MarketType: exs.Market,
+				Exchange:   exs.Scope,
+				MarketType: exs.Kind,
 				Symbol:     exs.Symbol,
 				MaxCache:   1000,
 			},
 			envBig: &banta.BarEnv{
 				TimeFrame:  task.TfBig,
 				TFMSecs:    task.TfMSecsBig,
-				Exchange:   exs.Exchange,
-				MarketType: exs.Market,
+				Exchange:   exs.Scope,
+				MarketType: exs.Kind,
 				Symbol:     exs.Symbol,
 				MaxCache:   500,
 			},
@@ -54,7 +59,7 @@ func pubFeaBase(exsList []*orm.ExSymbol, req *biz.SubReq, task *GenFeaTask) erro
 		if evt == nil {
 			return
 		}
-		view, errView := evt.OHLCV(evt.ExSymbol)
+		view, errView := evt.OHLCV()
 		if errView != nil {
 			outErr = errs.New(errs.CodeRunTime, errView)
 			verCh <- -1
@@ -65,7 +70,7 @@ func pubFeaBase(exsList []*orm.ExSymbol, req *biz.SubReq, task *GenFeaTask) erro
 		if view.TimeFrame == task.TfSml {
 			futs := make([]*banexg.Kline, 0, len(nexts))
 			for _, n := range nexts {
-				nextView, errView := n.OHLCV(n.ExSymbol)
+				nextView, errView := n.OHLCV()
 				if errView != nil {
 					outErr = errs.New(errs.CodeRunTime, errView)
 					verCh <- -1
@@ -87,7 +92,7 @@ func pubFeaBase(exsList []*orm.ExSymbol, req *biz.SubReq, task *GenFeaTask) erro
 			verCh <- -1
 		}
 	}
-	err := biz.RunHistSeries(&biz.RunHistSeriesArgs{
+	err := run(req, &dataio.RunHistSeriesArgs{
 		ExsList:     exsList,
 		Start:       req.Start,
 		End:         req.End,
@@ -106,7 +111,7 @@ func pubFeaBase(exsList []*orm.ExSymbol, req *biz.SubReq, task *GenFeaTask) erro
 				var pairTF *banexg.PairTFKline
 				var adj *orm.AdjInfo
 				if evt != nil {
-					if view, errView := evt.OHLCV(evt.ExSymbol); errView == nil {
+					if view, errView := evt.OHLCV(); errView == nil {
 						if bar := view.Bar(); bar != nil {
 							pairTF = &banexg.PairTFKline{Symbol: view.Symbol(), TimeFrame: view.TimeFrame, Kline: *bar}
 						}

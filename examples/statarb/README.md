@@ -1,16 +1,16 @@
 # 统计套利示例
 
-本目录用 banbot 因子引擎的统计套利注册接口实现五个示例：固定配对、滚动重选配对、多腿 Johansen 篮子，以及截面 PCA / 基准残差 s-score。它们都使用 `engine: factor`，由 `bot backtest` 在权重回测（`execution.mode: weights`）下运行，也可以用 `bot research` 查看输入面板。
+本目录用 banbot 因子引擎的统计套利注册接口（`github.com/banbox/banbot/factor/strategies/statarb`，注册到 `runner.Default()`）实现五个示例：固定配对、滚动重选配对、多腿 Johansen 篮子，以及截面 PCA / 基准残差 s-score。它们都使用 `engine: factor`，由 `bot backtest` 在权重回测（`execution.mode: weights`）下运行，也可以用 `bot research` 查看输入面板。
 
 本目录使用 Go 1.26.0+ 和 [go.mod](../../go.mod) 中指定的 Banbot 版本。示例中的阈值与窗口只是演示用的合理起点，没有经过参数优化，也不代表任何收益；使用前请先在自己的数据上做样本外检验。
 
 | 策略名称 | 注册接口 | 做什么 | 覆盖文件 |
 | --- | --- | --- | --- |
-| `SAPairsEthBtc` | `runner.RegisterPairs` | 固定两对：ETH 对 BTC、SOL 对 ETH，滚动对数 OLS 残差 z-score 回归 | [pairs.yml](pairs.yml) |
-| `SARollingPairs` | `runner.RegisterRollingPairs` | 从 YAML 的 `pairs` 候选池中，按形成期 + 交易期无前视地周期重选配对 | [rolling-pairs.yml](rolling-pairs.yml) |
-| `SABasketJohansen` | `runner.RegisterBasketsParams` | 两个三腿篮子，滚动 Johansen 协整向量（或多元 OLS）构造价差 | [basket.yml](basket.yml) |
-| `SAResidualPCA` | `runner.RegisterResidualStatArbParams` | 截面 PCA 因子残差的 OU s-score，美元中性且因子 Beta 中性，配滚动流动性宇宙 | [residual-pca.yml](residual-pca.yml) |
-| `SAResidualBench` | `runner.RegisterResidualStatArbParams` | 同上，但系统因子换成 BTC、ETH 两个基准收益 | [residual-benchmark.yml](residual-benchmark.yml) |
+| `SAPairsEthBtc` | `statarb.RegisterPairs` | 固定两对：ETH 对 BTC、SOL 对 ETH，滚动对数 OLS 残差 z-score 回归 | [pairs.yml](pairs.yml) |
+| `SARollingPairs` | `statarb.RegisterRollingPairs` | 从 YAML 的 `pairs` 候选池中，按形成期 + 交易期无前视地周期重选配对 | [rolling-pairs.yml](rolling-pairs.yml) |
+| `SABasketJohansen` | `statarb.RegisterBasketsParams` | 两个三腿篮子，滚动 Johansen 协整向量（或多元 OLS）构造价差 | [basket.yml](basket.yml) |
+| `SAResidualPCA` | `statarb.RegisterResidualStatArbParams` | 截面 PCA 因子残差的 OU s-score，美元中性且因子 Beta 中性，配滚动流动性宇宙 | [residual-pca.yml](residual-pca.yml) |
+| `SAResidualBench` | `statarb.RegisterResidualStatArbParams` | 同上，但系统因子换成 BTC、ETH 两个基准收益 | [residual-benchmark.yml](residual-benchmark.yml) |
 
 期现基差套利见 [../carry](../carry/README.md)。
 
@@ -22,7 +22,7 @@
 go build -o bot .
 ```
 
-准备自己的基础配置 `your-runtime.yml`（数据库、交易所、`time_range` 等）。本目录的 YAML 都是策略覆盖文件，需要与基础配置一起使用。每个覆盖文件里的根级 `pairs` 是该示例需要的交易对池，会替换基础配置里的池；换成自己的标的时请同步修改。
+准备自己的基础配置 `your-runtime.yml`（数据库、`markets`、`base_currency`、`time_start`/`time_end` 等）。本目录的 YAML 都是策略覆盖文件，需要与基础配置一起使用。每个覆盖文件里的根级 `pairs` 是该示例需要的交易对池，会替换基础配置里的池；换成自己的标的时请同步修改。
 
 ```sh
 # 固定配对
@@ -151,7 +151,7 @@ universe:
 
 ## 常见问题与注意事项
 
-- **没有成交**：先检查 1m K 线和价格流配置；其次检查 `time_range` 是否至少覆盖 `window`（滚动配对是 `formation`）加交易期。预热期没有目标，不是错误。
+- **没有成交**：先检查 1m K 线和价格流配置；其次检查回测时间范围（`time_start`/`time_end`）是否至少覆盖 `window`（滚动配对是 `formation`）加交易期。预热期没有目标，不是错误。
 - **阈值与成本**：`entry: 2` 只是常用的起点。每次往返要付手续费、滑点，永续还有资金费；请核对 `(entry - exit) × 残差波动` 是否明显大于往返成本，否则提高 `entry` 或放弃该对。
 - **样本偏差**：固定配对示例里的两对是演示用的常见组合，不是在某个数据区间上挑出来的协整对。用全样本挑“协整对”再回测会引入选择偏差；滚动配对策略每期只用当时可见数据选对，更接近可交易流程。数值上通过检验不等于显著或可盈利。
 - **验证范围**：本目录的测试只覆盖配置解析、参数校验和合成数据下的行为，没有用真实行情或数据库回测过；示例面向权重回测，实盘需要真实合约单位、精度、账户绑定和资金费来源。

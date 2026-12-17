@@ -29,48 +29,52 @@ func RiskSizing(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	pol.Require(ddResume < ddPause, "require ddResume < ddPause")
 
 	return &strat.TradeStrat{
-		WarmupNum:    slow * 3,
-		EachMaxLong:  1,
-		EachMaxShort: 1,
-		OnStartUp: func(s *strat.StratJob) {
-			s.More = &riskState{}
+		Spec: strat.Spec{
+			WarmupNum:    slow * 3,
+			EachMaxLong:  1,
+			EachMaxShort: 1,
 		},
-		OnData: strat.RouteData(strat.DataHandlers{
-			Main: func(s *strat.StratJob, _ strat.DataEvent) {
-				e := s.Env
-				// Indicators run on every bar, before any early return.
-				cross := ta.EMA(e.Close, fast).Cross(ta.EMA(e.Close, slow))
-				atr := ta.ATR(e.High, e.Low, e.Close, atrLen).Get(0)
-				st := s.More.(*riskState)
-
-				// Drawdown guard with hysteresis. AccountDrawdown is relative to the
-				// account's high-water mark and is shared by all symbols.
-				dd := s.AccountDrawdown()
-				if dd >= ddPause && !st.paused {
-					st.paused = true
-					s.CloseOrders(&strat.ExitReq{Tag: "dd_guard"})
-				} else if dd <= ddResume {
-					st.paused = false
-				}
-				if cross == 0 || math.IsNaN(atr) || atr <= 0 {
-					return
-				}
-				if cross == 1 {
-					s.CloseOrders(&strat.ExitReq{Tag: "cross_exit_short", Dirt: core.OdDirtShort})
-				} else if cross == -1 {
-					s.CloseOrders(&strat.ExitReq{Tag: "cross_exit_long", Dirt: core.OdDirtLong})
-				}
-				if st.paused || s.AvailableBalance() < s.AccountEquity()*minFree {
-					return
-				}
-				// RiskRate: LegalCost = equity * riskRate / (stop distance / entry price).
-				// It needs a stop (StopLossVal here) and is capped by leverage / max_stake_amt.
-				if cross == 1 {
-					s.OpenOrder(&strat.EnterReq{Tag: "ema_long", StopLossVal: atr * slMul, RiskRate: riskRate})
-				} else if cross == -1 {
-					s.OpenOrder(&strat.EnterReq{Tag: "ema_short", Short: true, StopLossVal: atr * slMul, RiskRate: riskRate})
-				}
+		Handlers: strat.Handlers{
+			OnStartUp: func(s *strat.StratJob) {
+				s.More = &riskState{}
 			},
-		}),
+			OnData: strat.RouteData(strat.DataHandlers{
+				Main: func(s *strat.StratJob, _ *strat.DataEvent) {
+					e := s.Env
+					// Indicators run on every bar, before any early return.
+					cross := ta.EMA(e.Close, fast).Cross(ta.EMA(e.Close, slow))
+					atr := ta.ATR(e.High, e.Low, e.Close, atrLen).Get(0)
+					st := s.More.(*riskState)
+
+					// Drawdown guard with hysteresis. AccountDrawdown is relative to the
+					// account's high-water mark and is shared by all symbols.
+					dd := s.Wallet().Drawdown()
+					if dd >= ddPause && !st.paused {
+						st.paused = true
+						s.Exit(strat.Tag("dd_guard"), strat.Quiet())
+					} else if dd <= ddResume {
+						st.paused = false
+					}
+					if cross == 0 || math.IsNaN(atr) || atr <= 0 {
+						return
+					}
+					if cross == 1 {
+						s.Exit(strat.Tag("cross_exit_short"), strat.OnSide(strat.Short), strat.Quiet())
+					} else if cross == -1 {
+						s.Exit(strat.Tag("cross_exit_long"), strat.OnSide(strat.Long), strat.Quiet())
+					}
+					if st.paused || s.Wallet().Available() < s.Wallet().Equity()*minFree {
+						return
+					}
+					// RiskRate: LegalCost = equity * riskRate / (stop distance / entry price).
+					// It needs a stop (StopLossVal here) and is capped by leverage / max_stake_amt.
+					if cross == 1 {
+						s.Enter(strat.Long, strat.Tag("ema_long"), strat.StopLossDist(atr*slMul), strat.Risk(riskRate), strat.Quiet())
+					} else if cross == -1 {
+						s.Enter(strat.Short, strat.Tag("ema_short"), strat.StopLossDist(atr*slMul), strat.Risk(riskRate), strat.Quiet())
+					}
+				},
+			}),
+		},
 	}
 }

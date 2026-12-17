@@ -1,35 +1,40 @@
 package rpc_ai
 
 import (
-	"github.com/banbox/banbot/biz"
-	"github.com/banbox/banbot/btime"
-	"github.com/banbox/banbot/core"
+	"github.com/banbox/banbot/data/feaserver"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banexg"
 	"github.com/banbox/banexg/errs"
 	"github.com/banbox/banexg/log"
-	utils2 "github.com/banbox/banexg/utils"
 	"github.com/banbox/banta"
 	"go.uber.org/zap"
 	"gonum.org/v1/gonum/mat"
+	"time"
 )
 
 type AIFeaState struct {
 	feasBig *mat.Dense
 }
 
-func pubAiFea(exsList []*orm.ExSymbol, req *biz.SubReq, rsp biz.FeaFeeder_SubFeaturesServer) error {
+// NewAiFeaGenerator 返回"aifea"任务的特征生成器，run由宿主提供，见HistRunner。
+func NewAiFeaGenerator(run HistRunner) feaserver.FnFeaStream {
+	return func(exsList []*orm.Instrument, req *feaserver.SubReq, rsp feaserver.FeaFeeder_SubFeaturesServer) error {
+		return pubAiFea(run, exsList, req, rsp)
+	}
+}
+
+func pubAiFea(run HistRunner, exsList []*orm.Instrument, req *feaserver.SubReq, rsp feaserver.FeaFeeder_SubFeaturesServer) error {
 	var sample = int(req.Sample)
 	if sample <= 0 {
 		sample = 10
 	}
-	startDt := btime.ToDateStr(req.Start, core.DefaultDateFmt)
+	startDt := time.UnixMilli(req.Start).UTC().Format("2006-01-02 15:04:05")
 	log.Info("start ai fea2", zap.Int("pair", len(exsList)), zap.String("start", startDt),
 		zap.Int("sample", sample))
 	var seqNum = 50 // 特征序列长度
 	tfSml, tfBig := "5m", "1h"
-	tfMSecs := int64(utils2.TFToSecs(tfSml) * 1000)
-	tfMSecsBig := int64(utils2.TFToSecs(tfBig) * 1000)
+	tfMSecs := int64(5 * time.Minute / time.Millisecond)
+	tfMSecsBig := int64(time.Hour / time.Millisecond)
 
 	states := make(map[string]*AIFeaState)
 	for _, exs := range exsList {
@@ -66,7 +71,7 @@ func pubAiFea(exsList []*orm.ExSymbol, req *biz.SubReq, rsp biz.FeaFeeder_SubFea
 		info := make([]float64, 0, 9)
 		info = append(info, float64(b.Time/1000), b.Open, b.High, b.Low, b.Close, b.Volume)
 		info = append(info, futProbs[0], futProbs[1], futProbs[2])
-		return batch.Add(rsp, e, b.Time, map[string]*biz.NumArr{
+		return batch.Add(rsp, e, b.Time, map[string]*feaserver.NumArr{
 			"feas":  matToNumArr(feas),
 			"feas2": matToNumArr(state.feasBig),
 			"info":  {Data: info, Shape: []int32{int32(len(info))}},
@@ -86,5 +91,5 @@ func pubAiFea(exsList []*orm.ExSymbol, req *biz.SubReq, rsp biz.FeaFeeder_SubFea
 		}
 		//state := states[bar.Symbol]
 	}
-	return pubFeaBase(exsList, req, task)
+	return pubFeaBase(run, exsList, req, task)
 }

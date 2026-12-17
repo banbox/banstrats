@@ -11,31 +11,30 @@ import (
 // TriggerEnt 触发入场：当没有订单时，按价格的90%创建限价单，3个bar未成交则取消
 func TriggerEnt(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	return &strat.TradeStrat{
-		WarmupNum: 0,
-		OnBar: func(s *strat.StratJob) {
-			e := s.Env
-
-			// 检查是否有活跃订单，如果有直接返回
-			if len(s.LongOrders) > 0 || len(s.ShortOrders) > 0 || s.IsWarmUp {
-				return
-			}
-
-			// 没有活跃订单时，创建限价单
-			// 获取当前价格的90%作为限价买入价格
-			currentPrice := e.Close.Get(0)
-			limitPrice := currentPrice * 0.9997
-
-			log.Info("trigger at", zap.Float64("price", limitPrice))
-			// 创建限价买入订单，使用StopBars设置3个bar后自动取消
-			s.OpenOrder(&strat.EnterReq{
-				Tag:      "test",
-				Short:    true,
-				Stop:     limitPrice,
-				StopBars: 5, // 5个bar未成交则取消
-			})
+		Spec: strat.Spec{
+			WarmupNum: 0,
 		},
-		OnOrderChange: func(s *strat.StratJob, od *ormo.InOutOrder, chgType int) {
-			log.Info("order change", zap.Int64("order_id", od.ID), zap.Int("chg_type", chgType))
+		Handlers: strat.Handlers{
+			OnBar: func(s *strat.StratJob) {
+				e := s.Env
+
+				// 检查是否有活跃订单，如果有直接返回
+				if s.Orders().Count(strat.Long) > 0 || s.Orders().Count(strat.Short) > 0 || s.IsWarmUp() {
+					return
+				}
+
+				// 没有活跃订单时，创建限价单
+				// 获取当前价格的90%作为限价买入价格
+				currentPrice := e.Close.Get(0)
+				limitPrice := currentPrice * 0.9997
+
+				log.Info("trigger at", zap.Float64("price", limitPrice))
+				// 创建限价买入订单，使用StopBars设置3个bar后自动取消
+				s.Enter(strat.Short, strat.Tag("test"), strat.Stop(limitPrice), strat.StopBars(5), strat.Quiet())
+			},
+			OnOrderChange: func(s *strat.StratJob, od *ormo.InOutOrder, chgType int) {
+				log.Info("order change", zap.Int64("order_id", od.ID), zap.Int("chg_type", chgType))
+			},
 		},
 	}
 }

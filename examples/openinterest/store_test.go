@@ -10,8 +10,8 @@ func TestOpenInterestInfoBindsKlineTable(t *testing.T) {
 	if Info.Name != SourceName {
 		t.Fatalf("expected source %s, got %s", SourceName, Info.Name)
 	}
-	if Info.Binding.Table != orm.SeriesTableName(orm.SeriesSourceKline, DefaultTimeframe) {
-		t.Fatalf("expected kline table binding, got %s", Info.Binding.Table)
+	if want := orm.BarFamilyFor("", "").Table(DefaultTimeframe); Info.Binding.Table != want || !Info.Binding.PerFamily {
+		t.Fatalf("expected per-family kline table binding on %s, got %+v", want, Info.Binding)
 	}
 	if Info.Binding.EndColumn != "" {
 		t.Fatalf("kline series should not define end column, got %s", Info.Binding.EndColumn)

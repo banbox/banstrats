@@ -8,7 +8,7 @@ import (
 )
 
 func TestFetchHistoryWithMapsAllFieldsAndUsesHalfOpenRange(t *testing.T) {
-	exs := &orm.ExSymbol{ID: 1, Exchange: "binance", Market: "linear", Symbol: "BTC/USDT:USDT"}
+	exs := &orm.Instrument{ID: 1, Scope: "binance", Kind: orm.KindPerp, Symbol: "BTC/USDT:USDT"}
 	start := int64(1704067200000)
 	end := start + 2*60*60*1000
 	var got FetchRequest
@@ -38,7 +38,7 @@ func TestFetchHistoryWithMapsAllFieldsAndUsesHalfOpenRange(t *testing.T) {
 }
 
 func TestFetchHistoryWithRejectsMissingFields(t *testing.T) {
-	exs := &orm.ExSymbol{ID: 1, Exchange: "binance", Market: "linear", Symbol: "BTCUSDT"}
+	exs := &orm.Instrument{ID: 1, Scope: "binance", Kind: orm.KindPerp, Symbol: "BTCUSDT"}
 	_, err := FetchHistoryWith(context.Background(), exs, 1, 2, func(ctx context.Context, req FetchRequest) ([]byte, error) {
 		return []byte(`[{
 			"symbol":"BTCUSDT","sumOpenInterest":"100","CMCCirculatingSupply":"19000000","timestamp":"1"

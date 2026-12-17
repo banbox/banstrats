@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 
-	"github.com/banbox/banbot/data"
-	"github.com/banbox/banbot/exg"
+	"github.com/banbox/banbot/data/source"
+	exgvenue "github.com/banbox/banbot/exg/venue"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banbot/strat"
 	"github.com/banbox/banexg"
@@ -43,13 +44,71 @@ func init() {
 	}
 }
 
+// RegisterDefaultSource registers the source definition; every Runtime builds its own Source and binds its
+// data venues through BindEnv.
 func RegisterDefaultSource() error {
-	return data.RegisterFuncDataSource(Info, FetchHistory, nil)
+	return source.RegisterDataSourceFactory(SourceName, func() source.DataSource { return NewSource() })
 }
 
-func FetchHistory(ctx context.Context, sub *strat.DataSub, startMS, endMS int64) ([]*orm.DataRecord, error) {
-	return FetchHistoryWith(ctx, sub, startMS, endMS, defaultFetchFunc)
+// Source is the funding rate demo data source. The runtime hands it the data venue of each instrument.
+type Source struct {
+	mu  sync.RWMutex
+	env source.Env
 }
+
+func NewSource() *Source { return &Source{} }
+
+func (s *Source) Info() *orm.SeriesInfo { return Info }
+
+// BindEnv implements source.EnvBinder.
+func (s *Source) BindEnv(env source.Env) {
+	s.mu.Lock()
+	s.env = env
+	s.mu.Unlock()
+}
+
+func (s *Source) FetchHistory(ctx context.Context, sub *strat.DataSub, startMS, endMS int64) ([]*orm.DataRecord, error) {
+	return FetchHistoryWith(ctx, sub, startMS, endMS, s.fetchFunc(sub))
+}
+
+// SubscribeLive is a no-op: this demo source only backfills history.
+func (s *Source) SubscribeLive(ctx context.Context, subs []*strat.DataSub, sink source.DataSink) error {
+	return ctx.Err()
+}
+
+// fetchFunc builds the default FetchFunc of one subscription: the exchange is the data venue of its instrument.
+func (s *Source) fetchFunc(sub *strat.DataSub) FetchFunc {
+	return func(ctx context.Context, symbol string, since int64, limit int, params map[string]interface{}) ([]*banexg.FundingRate, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.RLock()
+		env := s.env
+		s.mu.RUnlock()
+		if env == nil || sub == nil || sub.Ins == nil {
+			return nil, fmt.Errorf("data venue is not configured")
+		}
+		exchange := env.DataVenue(sub.Ins)
+		if exchange == nil {
+			return nil, fmt.Errorf("data venue is not configured")
+		}
+		fetcher, err := exgvenue.Require[banexg.FundingFetcher](exchange)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := fetcher.FetchFundingRateHistory(symbol, since, limit, params)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return rows, nil
+	}
+}
+
+var _ source.DataSource = (*Source)(nil)
+var _ source.EnvBinder = (*Source)(nil)
 
 func FetchHistoryWith(ctx context.Context, sub *strat.DataSub, startMS, endMS int64, fetch FetchFunc) ([]*orm.DataRecord, error) {
 	if fetch == nil {
@@ -72,7 +131,7 @@ func FetchHistoryWith(ctx context.Context, sub *strat.DataSub, startMS, endMS in
 		if pageEnd > endMS {
 			pageEnd = endMS
 		}
-		page, err := fetch(ctx, normalized.ExSymbol.Symbol, cursor, DefaultLimit, map[string]interface{}{banexg.ParamUntil: pageEnd - 1})
+		page, err := fetch(ctx, normalized.Ins.Symbol, cursor, DefaultLimit, map[string]interface{}{banexg.ParamUntil: pageEnd - 1})
 		if err != nil {
 			return nil, wrapErr(normalized, "fetch", "%v", err)
 		}
@@ -83,8 +142,8 @@ func FetchHistoryWith(ctx context.Context, sub *strat.DataSub, startMS, endMS in
 			if item.Timestamp < cursor || item.Timestamp >= pageEnd {
 				continue
 			}
-			if item.Symbol != "" && item.Symbol != normalized.ExSymbol.Symbol {
-				return nil, wrapErr(normalized, "parse", "symbol %q does not match sub symbol %q", item.Symbol, normalized.ExSymbol.Symbol)
+			if item.Symbol != "" && item.Symbol != normalized.Ins.Symbol {
+				return nil, wrapErr(normalized, "parse", "symbol %q does not match sub symbol %q", item.Symbol, normalized.Ins.Symbol)
 			}
 			rowsByTime[item.Timestamp] = &orm.DataRecord{
 				TimeMS: item.Timestamp,
@@ -105,25 +164,8 @@ func FetchHistoryWith(ctx context.Context, sub *strat.DataSub, startMS, endMS in
 	return rows, nil
 }
 
-func defaultFetchFunc(ctx context.Context, symbol string, since int64, limit int, params map[string]interface{}) ([]*banexg.FundingRate, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if exg.Default == nil {
-		return nil, fmt.Errorf("default exchange is not configured")
-	}
-	rows, err := exg.Default.FetchFundingRateHistory(symbol, since, limit, params)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return rows, nil
-}
-
 func validateSub(sub *strat.DataSub) (*strat.DataSub, error) {
-	normalized, err := data.NormalizeDataSub(Info, sub)
+	normalized, err := source.NormalizeDataSub(Info, sub)
 	if err != nil {
 		return nil, wrapErr(sub, "request", "%v", err)
 	}
@@ -134,8 +176,8 @@ func wrapErr(sub *strat.DataSub, phase, format string, args ...any) error {
 	symbol := ""
 	timeframe := Info.TimeFrame
 	if sub != nil {
-		if sub.ExSymbol != nil {
-			symbol = sub.ExSymbol.Symbol
+		if sub.Ins != nil {
+			symbol = sub.Ins.Symbol
 		}
 		if sub.TimeFrame != "" {
 			timeframe = sub.TimeFrame

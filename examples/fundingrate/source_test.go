@@ -6,19 +6,23 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/banbox/banbot/data"
+	"github.com/banbox/banbot/data/source"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banbot/strat"
 	"github.com/banbox/banexg"
 )
 
 func TestFundingRateRegistersFuncDataSource(t *testing.T) {
-	src := data.GetDataSource(SourceName)
+	cat, err := source.RuntimeCatalogFromRegisteredSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cat.GetDataSource(SourceName)
 	if src == nil {
 		t.Fatalf("expected %s to be registered", SourceName)
 	}
-	if _, ok := src.(*data.FuncDataSource); !ok {
-		t.Fatalf("expected registered source to use data.FuncDataSource, got %T", src)
+	if _, ok := src.(*Source); !ok {
+		t.Fatalf("expected registered source to use *Source, got %T", src)
 	}
 	if src.Info().Binding.Table != "funding_rate_demo" {
 		t.Fatalf("unexpected table: %s", src.Info().Binding.Table)
@@ -123,7 +127,7 @@ func TestFundingRateFetchHistoryRejectsBadInput(t *testing.T) {
 func validSub(symbol, timeframe string) *strat.DataSub {
 	return &strat.DataSub{
 		Source:    SourceName,
-		ExSymbol:  &orm.ExSymbol{ID: 1, Symbol: symbol, Exchange: "binance", Market: "future"},
+		Ins:       &orm.Instrument{ID: 1, Symbol: symbol, Scope: "binance", Kind: orm.KindPerp},
 		TimeFrame: timeframe,
 	}
 }

@@ -8,11 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/utils"
+	"github.com/banbox/banbot/cli/cmdkit"
 	"github.com/banbox/banexg/errs"
 	"github.com/banbox/banexg/log"
-	utils2 "github.com/banbox/banexg/utils"
 	ta "github.com/banbox/banta"
 	"go.uber.org/zap"
 )
@@ -20,12 +18,16 @@ import (
 //go:embed klinechart.html
 var klineTpl []byte
 
-func genKlineChart(args *config.CmdArgs, symbol, tf, timeRange string) error {
-	const exgName, market = "binance", "spot"
-	klines, fetchErr := getKline(args, exgName, market, symbol, tf, timeRange)
+func genKlineChart(common *cmdkit.Common, market, symbol, tf, timeRange string) error {
+	tfMSecs, tfErr := tfMillis(tf)
+	if tfErr != nil {
+		return tfErr
+	}
+	klines, fetchErr := getKline(common, market, symbol, tf, timeRange)
 	if fetchErr != nil {
 		return fetchErr
 	}
+	exgName := cmpMarket(market)
 	warmUpNum := 20
 
 	// 4. 准备图表数据
@@ -35,9 +37,9 @@ func genKlineChart(args *config.CmdArgs, symbol, tf, timeRange string) error {
 	// 创建TA计算环境
 	e := &ta.BarEnv{
 		TimeFrame:  tf,
-		TFMSecs:    int64(utils2.TFToSecs(tf) * 1000),
+		TFMSecs:    tfMSecs,
 		Exchange:   exgName,
-		MarketType: market,
+		MarketType: exgName,
 	}
 	e.Reset()
 
@@ -98,6 +100,6 @@ func genKlineChart(args *config.CmdArgs, symbol, tf, timeRange string) error {
 	}
 
 	log.Info("chart generated", zap.String("path", outPath))
-	_ = utils.OpenBrowser("file://" + outPath)
+	_ = openBrowser("file://" + outPath)
 	return nil
 }

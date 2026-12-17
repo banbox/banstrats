@@ -17,24 +17,28 @@ func init() {
 
 func NewExampleStrategy() *strat.TradeStrat {
 	return &strat.TradeStrat{
-		Name: ExampleStrategyName,
-		OnDataSubs: func(job *strat.StratJob) []*strat.DataSub {
-			return []*strat.DataSub{{
-				Source:    SourceName,
-				ExSymbol:  job.Symbol,
-				TimeFrame: DefaultTimeframe,
-				WarmupNum: 30,
-			}}
+		Spec: strat.Spec{
+			Name: ExampleStrategyName,
 		},
-		OnData: func(job *strat.StratJob, fields strat.DataEvent) {
-			if fields.DataFields == nil || fields.Source != SourceName {
-				return
-			}
-			rate := fields.Float64("rate")
-			if rate == 0 {
-				return
-			}
-			_ = rate
+		Handlers: strat.Handlers{
+			OnDataSubs: func(job *strat.StratJob) []*strat.DataSub {
+				return []*strat.DataSub{{
+					Source:    SourceName,
+					Ins:       job.Ins,
+					TimeFrame: DefaultTimeframe,
+					WarmupNum: 30,
+				}}
+			},
+			OnData: func(job *strat.StratJob, fields *strat.DataEvent) {
+				if fields.DataFields == nil || fields.Source != SourceName {
+					return
+				}
+				rate := fields.Float64("rate")
+				if rate == 0 {
+					return
+				}
+				_ = rate
+			},
 		},
 	}
 }

@@ -15,38 +15,42 @@ func DemoInfo(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	smlLen := int(pol.Def("smlLen", 5, core.PNorm(3, 10)))
 	bigLen := int(pol.Def("bigLen", 20, core.PNorm(10, 40)))
 	return &strat.TradeStrat{
-		WarmupNum: 100,
-		OnPairInfos: func(s *strat.StratJob) []*strat.PairSub {
-			return []*strat.PairSub{
-				{Pair: "_cur_", TimeFrame: "1h", WarmupNum: 30},
-			}
+		Spec: strat.Spec{
+			WarmupNum: 100,
 		},
-		OnStartUp: func(s *strat.StratJob) {
-			s.More = &Demo2Sta{}
-		},
-		OnData: strat.RouteData(strat.DataHandlers{
-			Main: func(s *strat.StratJob, _ strat.DataEvent) {
-				e := s.Env
-				m, _ := s.More.(*Demo2Sta)
-				ma5 := ta.SMA(e.Close, smlLen)
-				ma20 := ta.SMA(e.Close, bigLen)
-				maCrx := ta.Cross(ma5, ma20)
-				if maCrx == 1 && m.bigDirt > 0 {
-					s.OpenOrder(&strat.EnterReq{Tag: "open"})
-				} else if maCrx == -1 {
-					s.CloseOrders(&strat.ExitReq{Tag: "exit"})
+		Handlers: strat.Handlers{
+			OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
+				return []*strat.DataSub{
+					s.Feeds().Ref("_cur_", "1h", 30),
 				}
 			},
-			Info: func(s *strat.StratJob, data strat.DataEvent) {
-				close := data.Series("close")
-				if close == nil {
-					return
-				}
-				m, _ := s.More.(*Demo2Sta)
-				ma5 := ta.SMA(close, smlLen)
-				ma20 := ta.SMA(close, bigLen)
-				m.bigDirt = ta.Cross(ma5, ma20)
+			OnStartUp: func(s *strat.StratJob) {
+				s.More = &Demo2Sta{}
 			},
-		}),
+			OnData: strat.RouteData(strat.DataHandlers{
+				Main: func(s *strat.StratJob, _ *strat.DataEvent) {
+					e := s.Env
+					m, _ := s.More.(*Demo2Sta)
+					ma5 := ta.SMA(e.Close, smlLen)
+					ma20 := ta.SMA(e.Close, bigLen)
+					maCrx := ta.Cross(ma5, ma20)
+					if maCrx == 1 && m.bigDirt > 0 {
+						s.Enter(strat.Long, strat.Tag("open"), strat.Quiet())
+					} else if maCrx == -1 {
+						s.Exit(strat.Tag("exit"), strat.Quiet())
+					}
+				},
+				Info: func(s *strat.StratJob, data *strat.DataEvent) {
+					close := data.Series("close")
+					if close == nil {
+						return
+					}
+					m, _ := s.More.(*Demo2Sta)
+					ma5 := ta.SMA(close, smlLen)
+					ma20 := ta.SMA(close, bigLen)
+					m.bigDirt = ta.Cross(ma5, ma20)
+				},
+			}),
+		},
 	}
 }

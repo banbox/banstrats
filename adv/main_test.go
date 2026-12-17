@@ -5,18 +5,24 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/banbox/banbot/entry"
+	"github.com/banbox/banbot/cli"
 )
 
+func newTestApp() *cli.App {
+	app := cli.NewApp()
+	Register(app)
+	return app
+}
+
 func TestChartCommandFactories(t *testing.T) {
-	first, _, err := entry.NewRootCommand().Find([]string{"chart", "kline"})
+	first, _, err := newTestApp().NewRootCommand().Find([]string{"chart", "kline"})
 	if err != nil || first.Name() != "kline" {
 		t.Fatalf("kline command was not registered: %v", err)
 	}
 	if err := first.Flags().Set("pairs", "ETH/USDT"); err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := entry.NewRootCommand().Find([]string{"chart", "kline"})
+	second, _, err := newTestApp().NewRootCommand().Find([]string{"chart", "kline"})
 	if err != nil || second.Name() != "kline" {
 		t.Fatalf("kline command was not registered on second root: %v", err)
 	}
@@ -30,11 +36,11 @@ func TestChartHelp(t *testing.T) {
 		name  string
 		flags []string
 	}{
-		{"kline", []string{"pairs", "timeframes", "timerange", "datadir", "config", "no-default", "config-data", "logfile", "level", "max-pool-size"}},
-		{"demo", []string{"exchange", "market", "symbol", "timeframe", "timerange"}},
+		{"kline", []string{"pairs", "timeframes", "timerange", "datadir", "config", "no-default", "config-data", "logfile", "level", "max-pool-size", "market"}},
+		{"demo", []string{"market", "symbol", "timeframe", "timerange", "datadir", "config"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := entry.NewRootCommand()
+			root := newTestApp().NewRootCommand()
 			cmd, _, err := root.Find([]string{"chart", tc.name})
 			if err != nil || cmd.Name() != tc.name || cmd.DisableFlagParsing {
 				t.Fatalf("Cobra chart command was not registered: %v", err)
@@ -60,13 +66,13 @@ func TestChartArgumentErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"kline range", []string{"kline", "-timerange=bad-range"}, "invalid chart time range"},
-		{"demo range and legacy symbol", []string{"demo", "-symbol", "ETH/USDT", "--timerange=bad-range"}, "invalid chart time range"},
+		{"kline range", []string{"kline", "--timerange=bad-range"}, "invalid chart time range"},
+		{"demo range and symbol", []string{"demo", "--symbol", "ETH/USDT", "--timerange=bad-range"}, "invalid chart time range"},
 		{"demo unknown flag", []string{"demo", "--no-such-flag"}, "unknown flag"},
 		{"demo positional", []string{"demo", "extra"}, "unknown command"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := entry.Execute(append([]string{"chart"}, tc.args...))
+			err := newTestApp().Execute(append([]string{"chart"}, tc.args...))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want error containing %q", err, tc.want)
 			}

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/banbox/banbot/factor"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 )
 
 func TestSyntheticParameterResearchProposesPortfolio(t *testing.T) {
@@ -17,9 +17,9 @@ func TestSyntheticParameterResearchProposesPortfolio(t *testing.T) {
 		Synthetic       bool
 		ArtifactID      string
 		Recommendation  string
-		HoldingRules    map[int32]factor.HoldingRule
-		TransitionRules map[int32]factor.TransitionRule
-		Target          *factor.PortfolioTarget
+		HoldingRules    map[int32]fportfolio.HoldingRule
+		TransitionRules map[int32]fportfolio.TransitionRule
+		Target          *fportfolio.PortfolioTarget
 	}
 	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
 		t.Fatal(err)

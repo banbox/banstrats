@@ -7,9 +7,12 @@ import (
 
 	botconfig "github.com/banbox/banbot/config"
 	"github.com/banbox/banbot/core"
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
+	finputs "github.com/banbox/banbot/factor/inputs"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
+	fstatarb "github.com/banbox/banbot/factor/strategies/statarb"
 	"github.com/banbox/banstrats/examples/internal/yamlcheck"
 )
 
@@ -28,13 +31,12 @@ func baseConfig(name string, params map[string]float64, symbols ...string) runne
 		sidMap[sids[i]] = symbol
 	}
 	return runner.Config{
-		Definition: name,
-		Factor:     research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1h"},
-		Manifest:   research.ManifestSpec{Parameters: params},
-		Snapshot: factor.SnapshotSpec{
-			Universe: factor.Universe{Version: "u1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Static: true},
+		DecisionConfig: runner.DecisionConfig{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1h"}},
+		OutputConfig:   runner.OutputConfig{Manifest: research.ManifestSpec{Parameters: params}},
+		InputConfig: runner.InputConfig{Snapshot: fcore.SnapshotSpec{
+			Universe: fcore.Universe{Version: "u1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Static: true},
 			SIDMap:   sidMap,
-		},
+		}},
 	}
 }
 
@@ -48,20 +50,20 @@ func sidOf(c runner.Config, symbol string) int32 {
 }
 
 // feed pushes one decision bar of log prices through a portfolio builder.
-func feed(t *testing.T, builder runner.PortfolioBuilder, output string, seq uint64, nav float64, logp map[int32]float64, tradable []int32) (map[int32]float64, []factor.Diagnostic) {
+func feed(t *testing.T, builder runner.PortfolioBuilder, output string, seq uint64, nav float64, logp map[int32]float64, tradable []int32) (map[int32]float64, []fportfolio.Diagnostic) {
 	t.Helper()
-	values := map[int32]factor.Numeric{}
+	values := map[int32]fcore.Numeric{}
 	for sid, v := range logp {
-		values[sid] = factor.Numeric{Value: v, Validity: factor.Valid}
+		values[sid] = fcore.Numeric{Value: v, Validity: fcore.Valid}
 	}
 	at := int64(seq) * hourMS
-	frame := factor.Frame{DecisionTime: at, Values: map[string]map[int32]factor.Numeric{output: values}}
-	spec := factor.PortfolioSpec{
+	frame := fcore.Frame{DecisionTime: at, Values: map[string]map[int32]fcore.Numeric{output: values}}
+	spec := fportfolio.PortfolioSpec{
 		StrategyID: "s", AccountID: "a", SnapshotID: "snap", PlanHash: "p", FactorPlanHash: "f", UniverseVersion: "u",
-		Budget: factor.FrozenBudget{Version: "b", Currency: "USDT", NAV: nav}, PlanSequence: seq,
-		DecisionTime: at, ExecutableAt: at + 1, ExpireAt: at + 60000, Mode: factor.Full,
+		Budget: fportfolio.FrozenBudget{Version: "b", Currency: "USDT", NAV: nav}, PlanSequence: seq,
+		DecisionTime: at, ExecutableAt: at + 1, ExpireAt: at + 60000, Mode: fportfolio.Full,
 	}
-	target, diags, err := builder(frame, factor.Universe{Version: "u", Investable: tradable, Tradable: tradable}, spec, research.PortfolioDefinition{})
+	target, diags, err := builder(frame, fcore.Universe{Version: "u", Investable: tradable, Tradable: tradable}, spec, research.PortfolioDefinition{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,23 +128,23 @@ func TestOverlays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			u := spec.Config()
-			if len(u.RunPolicy) != 1 || u.RunPolicy[0].Name != tc.name || u.RunPolicy[0].Engine != botconfig.EngineFactor {
-				t.Fatalf("unexpected policy %+v", u.RunPolicy)
+			u := spec.View()
+			if len(u.Policies) != 1 || u.Policies[0].Name != tc.name || u.Policies[0].Engine != botconfig.EngineFactor {
+				t.Fatalf("unexpected policy %+v", u.Policies)
 			}
 			c, err := yamlcheck.Draft(spec, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
 			covered[tc.name] = true
-			if c.Prices.Source != "kline" || c.Prices.TimeFrame != "1m" || c.Manifest.Portfolio.Mode != factor.Full {
+			if c.Prices.Source != "kline" || c.Prices.TimeFrame != "1m" || c.Manifest.Portfolio.Mode != fportfolio.Full {
 				t.Fatalf("execution settings lost: prices=%+v mode=%s", c.Prices, c.Manifest.Portfolio.Mode)
 			}
 			if (c.RollingUniverse != nil) != tc.rolling {
 				t.Fatalf("rolling universe presence = %v", c.RollingUniverse != nil)
 			}
 			// Build the real private per-run state against the overlay's own symbol pool.
-			pool := u.Root.Pairs
+			pool := u.Pairs
 			prepared := baseConfig(tc.name, c.Manifest.Parameters, pool...)
 			prepared.Manifest = c.Manifest
 			prepared.RollingUniverse = c.RollingUniverse
@@ -152,14 +154,14 @@ func TestOverlays(t *testing.T) {
 				t.Fatalf("builder construction failed: %v", err)
 			}
 			if tc.rolling {
-				norm, err := factor.NormalizeRollingUniverseConfig(*c.RollingUniverse)
+				norm, err := finputs.NormalizeRollingUniverseConfig(*c.RollingUniverse)
 				if err != nil || norm.TopN != 20 || norm.Mode != "rolling_liquid_top" {
 					t.Fatalf("rolling universe %+v: %v", norm, err)
 				}
-				if _, err := factor.NewRollingUniverseSelector(norm, prepared.Snapshot.Universe, prepared.Snapshot.SIDMap, c.DecisionInterval, "kline", "1h"); err != nil {
+				if _, err := finputs.NewRollingUniverseSelector(norm, prepared.Snapshot.Universe, prepared.Snapshot.SIDMap, c.DecisionInterval, "kline", "1h"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := factor.ResolveAlwaysIncludeSIDs(norm.AlwaysInclude, prepared.Snapshot.Universe.Investable, prepared.Snapshot.SIDMap); err != nil {
+				if _, err := finputs.ResolveAlwaysIncludeSIDs(norm.AlwaysInclude, prepared.Snapshot.Universe.Investable, prepared.Snapshot.SIDMap); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -210,13 +212,13 @@ func TestPairsRejectInvalidSettings(t *testing.T) {
 
 func TestVolatilityGate(t *testing.T) {
 	gate := volatilityGate(0.02)
-	ctx := func(y, x float64) runner.PairFilterContext {
-		return runner.PairFilterContext{FeaturesY: map[string]float64{legVolFeature: y}, FeaturesX: map[string]float64{legVolFeature: x}}
+	ctx := func(y, x float64) fstatarb.PairFilterContext {
+		return fstatarb.PairFilterContext{FeaturesY: map[string]float64{legVolFeature: y}, FeaturesX: map[string]float64{legVolFeature: x}}
 	}
 	if !gate(ctx(0.01, 0.02)) || gate(ctx(0.03, 0.01)) || gate(ctx(0.01, 0.03)) {
 		t.Fatal("gate must pass calm legs only")
 	}
-	if gate(runner.PairFilterContext{}) || gate(runner.PairFilterContext{FeaturesY: map[string]float64{legVolFeature: math.NaN()}, FeaturesX: map[string]float64{legVolFeature: 0.01}}) {
+	if gate(fstatarb.PairFilterContext{}) || gate(fstatarb.PairFilterContext{FeaturesY: map[string]float64{legVolFeature: math.NaN()}, FeaturesX: map[string]float64{legVolFeature: 0.01}}) {
 		t.Fatal("gate must block while the feature is unavailable")
 	}
 	// The feature expression is part of the compiled plan only when the gate is on.
@@ -275,8 +277,8 @@ func TestPairsTradeSyntheticDislocation(t *testing.T) {
 
 func TestBasketsAndResidualRegistrations(t *testing.T) {
 	pool := []string{btc, eth, "BNB/USDT:USDT", sol, "AVAX/USDT:USDT", "NEAR/USDT:USDT", "XRP/USDT:USDT", "DOGE/USDT:USDT"}
-	for name, build := range map[string]func(*runner.Params) (runner.BasketsSpec, error){NameBasket: basketSpec} {
-		reg, err := runner.BuildBasketsParamsRegistration(name+"-test", build)
+	for name, build := range map[string]func(*runner.Params) (fstatarb.BasketsSpec, error){NameBasket: basketSpec} {
+		reg, err := fstatarb.BuildBasketsParamsRegistration(name+"-test", build)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,8 +298,8 @@ func TestBasketsAndResidualRegistrations(t *testing.T) {
 			t.Fatal("accepted a pool without the basket legs")
 		}
 	}
-	for _, build := range []func(*runner.Params) (runner.ResidualStatArbSpec, error){residualPCASpec, residualBenchSpec} {
-		reg, err := runner.BuildResidualStatArbParamsRegistration("residual-test", build)
+	for _, build := range []func(*runner.Params) (fstatarb.ResidualStatArbSpec, error){residualPCASpec, residualBenchSpec} {
+		reg, err := fstatarb.BuildResidualStatArbParamsRegistration("residual-test", build)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -12,6 +12,7 @@ package statarb
 
 import (
 	"fmt"
+	fstatarb "github.com/banbox/banbot/factor/strategies/statarb"
 	"slices"
 
 	"github.com/banbox/banbot/factor/runner"
@@ -32,11 +33,11 @@ var names = []string{NamePairs, NameRollingPairs, NameBasket, NameResidualPCA, N
 func Names() []string { return slices.Clone(names) }
 
 func init() {
-	must(runner.RegisterPairs(NamePairs, pairsSpec))
-	must(runner.RegisterRollingPairs(NameRollingPairs, rollingPairsSpec))
-	must(runner.RegisterBasketsParams(NameBasket, basketSpec))
-	must(runner.RegisterResidualStatArbParams(NameResidualPCA, residualPCASpec))
-	must(runner.RegisterResidualStatArbParams(NameResidualBench, residualBenchSpec))
+	must(fstatarb.RegisterPairs(runner.Default(), NamePairs, pairsSpec))
+	must(fstatarb.RegisterRollingPairs(runner.Default(), NameRollingPairs, rollingPairsSpec))
+	must(fstatarb.RegisterBasketsParams(runner.Default(), NameBasket, basketSpec))
+	must(fstatarb.RegisterResidualStatArbParams(runner.Default(), NameResidualPCA, residualPCASpec))
+	must(fstatarb.RegisterResidualStatArbParams(runner.Default(), NameResidualBench, residualBenchSpec))
 }
 
 func must(err error) {

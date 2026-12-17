@@ -2,16 +2,16 @@ package grid
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/banbox/banbot/btime"
 	"github.com/banbox/banbot/core"
 	"github.com/banbox/banbot/orm/ormo"
 	"github.com/banbox/banbot/strat"
-	"github.com/banbox/banbot/utils"
 	ta "github.com/banbox/banta"
 )
 
@@ -86,12 +86,11 @@ func (m *Grid) Open(s *strat.StratJob) {
 	m.OneAmt = s.Strat.GetStakeAmount(s) / c
 	m.openNeed = true
 	m.takeNeed = true
-	s.OpenOrder(&strat.EnterReq{
-		Tag:         tag,
-		Amount:      m.InitRate * m.OneAmt,
-		Short:       m.Dirt < 0,
-		StopLossVal: m.Unit * m.SLRate,
-	})
+	enterSide := strat.Long
+	if m.Dirt < 0 {
+		enterSide = strat.Short
+	}
+	s.Enter(enterSide, strat.Tag(tag), strat.Amount(m.InitRate*m.OneAmt), strat.StopLossDist(m.Unit*m.SLRate), strat.Quiet())
 	if m.Debug {
 		m.log(s.Env, "init open, dir: %v, size: %v, grid: %.3f, pct: %.1f",
 			m.Dirt, m.InitRate, m.Unit, m.Unit*100/c)
@@ -104,14 +103,14 @@ func (m *Grid) CheckPos(s *strat.StratJob) {
 	if !m.openNeed && !m.takeNeed {
 		return
 	}
-	odList := s.GetOrders(m.Dirt)
+	odList := s.Orders().List(strat.Side(m.Dirt))
 	// Cancel trigger orders that have not yet entered the venue
 	// 取消未入场的触发订单
 	cancels := make([]string, 0)
 	var holds = make(map[string]int)
 	for _, od := range odList {
 		if od.Status < ormo.InOutStatusPartEnter {
-			s.CloseOrders(&strat.ExitReq{Tag: "cancel", OrderID: od.ID, Force: true})
+			s.Exit(strat.Tag("cancel"), strat.OrderID(od.ID), strat.Force(), strat.Quiet())
 			if m.Debug {
 				cancels = append(cancels, strconv.FormatFloat(od.Enter.Price, 'f', 4, 64))
 			}
@@ -126,7 +125,7 @@ func (m *Grid) CheckPos(s *strat.StratJob) {
 		if m.Debug {
 			m.log(e, "hold reset\n")
 		}
-		s.CloseOrders(&strat.ExitReq{Tag: "clear", Force: true})
+		s.Exit(strat.Tag("clear"), strat.Force(), strat.Quiet())
 		return
 	}
 	posChg := (m.Pos - m.OldPos) * m.Dirt
@@ -142,21 +141,15 @@ func (m *Grid) CheckPos(s *strat.StratJob) {
 			// Vigorously profitable, selling additional positions
 			// 剧烈盈利，卖出额外持仓
 			tag = "jexit"
-			s.CloseOrders(&strat.ExitReq{
-				Tag:        tag,
-				Amount:     extAmt,
-				FilledOnly: true,
-				Force:      true,
-			})
+			s.Exit(strat.Tag(tag), strat.Amount(extAmt), strat.FilledOnly(), strat.Force(), strat.Quiet())
 		} else {
 			// Severe losses, buy additional positions
 			// 剧烈亏损，买入额外持仓
-			s.OpenOrder(&strat.EnterReq{
-				Tag:      tag,
-				Amount:   extAmt,
-				Short:    m.Dirt < 0,
-				StopLoss: m.stopLossPrice(odList[0]),
-			})
+			enterSide2 := strat.Long
+			if m.Dirt < 0 {
+				enterSide2 = strat.Short
+			}
+			s.Enter(enterSide2, strat.Tag(tag), strat.Amount(extAmt), strat.StopLoss(m.stopLossPrice(odList[0])), strat.Quiet())
 		}
 		if m.Debug {
 			jumpStr = fmt.Sprintf("jump %v %.0f ", tag, jumpNum)
@@ -177,13 +170,11 @@ func (m *Grid) CheckPos(s *strat.StratJob) {
 				openInfo = "open=nil "
 			}
 		} else {
-			s.OpenOrder(&strat.EnterReq{
-				Tag:      "add",
-				Limit:    openPrice,
-				Amount:   m.OneAmt,
-				Short:    m.Dirt < 0,
-				StopLoss: m.stopLossPrice(odList[0]),
-			})
+			enterSide3 := strat.Long
+			if m.Dirt < 0 {
+				enterSide3 = strat.Short
+			}
+			s.Enter(enterSide3, strat.Tag("add"), strat.Limit(openPrice), strat.Amount(m.OneAmt), strat.StopLoss(m.stopLossPrice(odList[0])), strat.Quiet())
 			if m.Debug {
 				openInfo = fmt.Sprintf("open=%.4f ", openPrice)
 			}
@@ -191,7 +182,7 @@ func (m *Grid) CheckPos(s *strat.StratJob) {
 	}
 	m.openNeed = false
 	if m.takeNeed {
-		s.SetAllTakeProfit(m.Dirt, &ormo.ExitTrigger{
+		s.Orders().SetTakeProfit(strat.Side(m.Dirt), &ormo.ExitTrigger{
 			Price: closePrice,
 			Rate:  1 / m.HoldSize,
 			Tag:   "exit",
@@ -278,7 +269,7 @@ func (m *Grid) log(e *ta.BarEnv, tpl string, args ...any) {
 		content := strings.Join(m.barLogs, "\n\t")
 		fmt.Print(content)
 		fmt.Println()
-		date := btime.ToDateStr(e.TimeStart, core.DefaultDateFmt)
+		date := time.UnixMilli(e.TimeStart).UTC().Format("2006-01-02 15:04:05")
 		m.barLogs = []string{date + fmt.Sprintf(" h: %.2f l: %.2f c: %.2f",
 			e.High.Get(0), e.Low.Get(0), e.Close.Get(0))}
 		m.barMS = e.TimeStart
@@ -290,7 +281,7 @@ func printAmts(amts map[string]int, prefix string) string {
 	if len(amts) == 0 {
 		return ""
 	}
-	ents := utils.KeysOfMap(amts)
+	ents := slices.Collect(maps.Keys(amts))
 	slices.Sort(ents)
 	for i, k := range ents {
 		if amts[k] > 1 {

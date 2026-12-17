@@ -10,18 +10,20 @@ import (
 
 func CustomExitDemo(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	return &strat.TradeStrat{
-		OnData: func(s *strat.StratJob, _ strat.DataEvent) {
-			if len(s.LongOrders) == 0 {
-				s.OpenOrder(&strat.EnterReq{Tag: "long"})
-			} else if rand.Float64() < 0.1 {
-				s.CloseOrders(&strat.ExitReq{Tag: "close"})
-			}
-		},
-		OnCheckExit: func(s *strat.StratJob, od *ormo.InOutOrder) *strat.ExitReq {
-			if od.ProfitRate > 0.1 {
-				return &strat.ExitReq{Tag: "profit"}
-			}
-			return nil
+		Handlers: strat.Handlers{
+			OnData: func(s *strat.StratJob, _ *strat.DataEvent) {
+				if s.Orders().Count(strat.Long) == 0 {
+					s.Enter(strat.Long, strat.Tag("long"), strat.Quiet())
+				} else if rand.Float64() < 0.1 {
+					s.Exit(strat.Tag("close"), strat.Quiet())
+				}
+			},
+			OnCheckExit: func(s *strat.StratJob, od *ormo.InOutOrder) []strat.Opt {
+				if od.ProfitRate > 0.1 {
+					return []strat.Opt{strat.Tag("profit")}
+				}
+				return nil
+			},
 		},
 	}
 }

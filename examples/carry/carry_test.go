@@ -4,7 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
 	"github.com/banbox/banstrats/examples/internal/yamlcheck"
@@ -26,33 +27,35 @@ func config(params map[string]float64) runner.Config {
 	sidMap := map[int32]string{spotSID: btcSpot, perpSID: btcPerp, ethSpotS: ethSpot, ethPerpS: ethPerp}
 	sids := []int32{spotSID, perpSID, ethSpotS, ethPerpS}
 	return runner.Config{
-		Definition: Name,
-		Factor:     research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1h"},
-		Manifest:   research.ManifestSpec{Parameters: params},
-		SpotSIDs:   []int32{spotSID, ethSpotS},
-		Snapshot: factor.SnapshotSpec{
-			Universe: factor.Universe{Version: "u1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Static: true},
-			SIDMap:   sidMap,
+		DecisionConfig: runner.DecisionConfig{
+			Definition: Name,
+			Factor:     research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1h"},
 		},
+		OutputConfig:  runner.OutputConfig{Manifest: research.ManifestSpec{Parameters: params}},
+		AccountConfig: runner.AccountConfig{SpotSIDs: []int32{spotSID, ethSpotS}},
+		InputConfig: runner.InputConfig{Snapshot: fcore.SnapshotSpec{
+			Universe: fcore.Universe{Version: "u1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Static: true},
+			SIDMap:   sidMap,
+		}},
 	}
 }
 
 func feed(t *testing.T, b runner.PortfolioBuilder, column string, seq uint64, logp map[int32]float64) map[int32]float64 {
 	t.Helper()
-	values := map[int32]factor.Numeric{}
+	values := map[int32]fcore.Numeric{}
 	tradable := make([]int32, 0, len(logp))
 	for sid, v := range logp {
-		values[sid] = factor.Numeric{Value: v, Validity: factor.Valid}
+		values[sid] = fcore.Numeric{Value: v, Validity: fcore.Valid}
 		tradable = append(tradable, sid)
 	}
 	at := int64(seq) * hourMS
-	spec := factor.PortfolioSpec{
+	spec := fportfolio.PortfolioSpec{
 		StrategyID: "s", AccountID: "a", SnapshotID: "snap", PlanHash: "p", FactorPlanHash: "f", UniverseVersion: "u",
-		Budget: factor.FrozenBudget{Version: "b", Currency: "USDT", NAV: 10000}, PlanSequence: seq,
-		DecisionTime: at, ExecutableAt: at + 1, ExpireAt: at + 60000, Mode: factor.Full,
+		Budget: fportfolio.FrozenBudget{Version: "b", Currency: "USDT", NAV: 10000}, PlanSequence: seq,
+		DecisionTime: at, ExecutableAt: at + 1, ExpireAt: at + 60000, Mode: fportfolio.Full,
 	}
-	frame := factor.Frame{DecisionTime: at, Values: map[string]map[int32]factor.Numeric{column: values}}
-	target, _, err := b(frame, factor.Universe{Version: "u", Investable: tradable, Tradable: tradable}, spec, research.PortfolioDefinition{})
+	frame := fcore.Frame{DecisionTime: at, Values: map[string]map[int32]fcore.Numeric{column: values}}
+	target, _, err := b(frame, fcore.Universe{Version: "u", Investable: tradable, Tradable: tradable}, spec, research.PortfolioDefinition{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,9 +70,10 @@ func TestOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := spec.Config()
-	if u.Root.MarketType != "linear" || len(u.Root.ExtraMarkets) != 1 || u.Root.ExtraMarkets[0] != "spot" {
-		t.Fatalf("multi-market declaration lost: %q %v", u.Root.MarketType, u.Root.ExtraMarkets)
+	u := spec.View()
+	perp, spot := u.Markets["crypto"], u.Markets["crypto_spot"]
+	if len(u.Markets) != 2 || perp == nil || spot == nil || perp.Type != "linear" || spot.Type != "spot" || perp.Venue != spot.Venue || perp.Venue == "" {
+		t.Fatalf("multi-market declaration lost: %+v", u.Markets)
 	}
 	c, err := yamlcheck.Draft(spec, 0)
 	if err != nil {
@@ -83,7 +87,7 @@ func TestOverlay(t *testing.T) {
 	if _, err := runner.PreparePortfolioConfig(prepared); err != nil {
 		t.Fatal(err)
 	}
-	for _, symbol := range u.Root.Pairs {
+	for _, symbol := range u.Pairs {
 		found := false
 		for _, name := range config(nil).Snapshot.SIDMap {
 			found = found || name == symbol

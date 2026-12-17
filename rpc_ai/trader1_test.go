@@ -8,27 +8,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/banbox/banbot/biz"
 	"github.com/banbox/banbot/config"
 	"github.com/banbox/banbot/core"
+	"github.com/banbox/banbot/data/feaserver"
 	"github.com/banbox/banbot/orm"
+	"github.com/banbox/banbot/orm/catalog"
 	"github.com/banbox/banbot/orm/ormo"
+	"github.com/banbox/banbot/rtenv"
 	"github.com/banbox/banbot/strat"
+	"github.com/banbox/banbot/strat/engine"
 	ta "github.com/banbox/banta"
 	"google.golang.org/grpc"
 )
 
 type aiInferTestServer struct {
-	biz.UnimplementedAInferServer
+	feaserver.UnimplementedAInferServer
 
 	mu          sync.Mutex
 	predictions [][]float64
-	requests    []*biz.ArrMap
+	requests    []*feaserver.ArrMap
 	delay       bool
 	hadDeadline bool
 }
 
-func (s *aiInferTestServer) Trend(ctx context.Context, req *biz.ArrMap) (*biz.ArrMap, error) {
+func (s *aiInferTestServer) Trend(ctx context.Context, req *feaserver.ArrMap) (*feaserver.ArrMap, error) {
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
 	_, s.hadDeadline = ctx.Deadline()
@@ -44,15 +47,15 @@ func (s *aiInferTestServer) Trend(ctx context.Context, req *biz.ArrMap) (*biz.Ar
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return &biz.ArrMap{Mats: map[string]*biz.NumArr{
+	return &feaserver.ArrMap{Mats: map[string]*feaserver.NumArr{
 		"pred": {Data: preds, Shape: []int32{int32(len(preds))}},
 	}}, nil
 }
 
-func (s *aiInferTestServer) snapshot() ([]*biz.ArrMap, bool) {
+func (s *aiInferTestServer) snapshot() ([]*feaserver.ArrMap, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]*biz.ArrMap(nil), s.requests...), s.hadDeadline
+	return append([]*feaserver.ArrMap(nil), s.requests...), s.hadDeadline
 }
 
 func startAIInferTestServer(t *testing.T, server *aiInferTestServer) string {
@@ -62,7 +65,7 @@ func startAIInferTestServer(t *testing.T, server *aiInferTestServer) string {
 		t.Fatalf("listen: %v", err)
 	}
 	grpcServer := grpc.NewServer()
-	biz.RegisterAInferServer(grpcServer, server)
+	feaserver.RegisterAInferServer(grpcServer, server)
 	go func() { _ = grpcServer.Serve(lis) }()
 	t.Cleanup(func() { grpcServer.Stop() })
 	return lis.Addr().String()
@@ -74,16 +77,17 @@ func newAITradeTestJob(t *testing.T, stgy *strat.TradeStrat) *strat.StratJob {
 	if err != nil {
 		t.Fatalf("new primary bar env: %v", err)
 	}
-	job := &strat.StratJob{
-		Strat:        stgy,
-		Env:          small,
-		Symbol:       &orm.ExSymbol{ID: 1, Exchange: "binance", Market: "linear", Symbol: "BTC/USDT:USDT"},
-		TimeFrame:    "15m",
-		MaxOpenLong:  0,
-		MaxOpenShort: 0,
-		CloseLong:    true,
-		CloseShort:   true,
+	ins := &orm.Instrument{ID: 1, Scope: "binance", Symbol: "BTC/USDT:USDT", Base: "BTC", Quote: "USDT",
+		Settle: "USDT", Kind: orm.KindPerp}
+	coreState, cerr := core.NewState(nil)
+	if cerr != nil {
+		t.Fatal(cerr)
 	}
+	cfg := &config.Config{BaseCurrency: "USDT", StakeAmount: 100, OpenVolRate: 1,
+		WalletAmounts: map[string]float64{"USDT": 10000}, Accounts: map[string]*config.AccountConfig{"default": {}}}
+	state := engine.NewStateWithEnv(&rtenv.Env{Core: coreState, Config: config.WrapSpec(cfg, ""), Symbols: catalog.NewCatalog()})
+	job := &strat.StratJob{Strat: stgy, Env: small, Ins: ins, TimeFrame: "15m", Account: "default", DataHub: strat.NewDataHub()}
+	engine.Of(job).BindRuntimeState(state, coreState, nil)
 	stgy.OnStartUp(job)
 	const startMS = int64(1704067200000)
 	for i := 0; i < 360; i++ {
@@ -97,9 +101,9 @@ func newAITradeTestJob(t *testing.T, stgy *strat.TradeStrat) *strat.StratJob {
 	return job
 }
 
-func setAIKlineData(job *strat.StratJob, tf string, timeMS int64, close float64) strat.DataEvent {
-	fields := job.SetData(&orm.DataSeries{
-		Source: orm.SeriesSourceKline, Sid: job.Symbol.ID, TimeFrame: tf,
+func setAIKlineData(job *strat.StratJob, tf string, timeMS int64, close float64) *strat.DataEvent {
+	fields := engine.Of(job).Eng().SetData(&orm.DataSeries{
+		Source: orm.SeriesSourceKline, Sid: job.Ins.ID, TimeFrame: tf,
 		TimeMS: timeMS, EndMS: timeMS + 1, Closed: true,
 		Values: map[string]any{
 			"open": close - 0.2, "high": close + 0.8, "low": close - 0.7,
@@ -110,11 +114,10 @@ func setAIKlineData(job *strat.StratJob, tf string, timeMS int64, close float64)
 	if tf == job.TimeFrame {
 		role = strat.DataRoleMain
 	}
-	return strat.DataEvent{DataFields: fields, Role: role, Symbol: job.Symbol}
+	return &strat.DataEvent{DataFields: fields, Role: role, Symbol: job.Ins}
 }
 
 func TestAITradeUsesConfiguredGRPCForOpenAndCloseSignals(t *testing.T) {
-	configureAITradeTest(t)
 	server := &aiInferTestServer{predictions: [][]float64{{1}, {2}}}
 	stgy := AITrade(&config.RunPolicyConfig{More: map[string]interface{}{
 		aiGRPCAddrKey:      startAIInferTestServer(t, server),
@@ -125,8 +128,9 @@ func TestAITradeUsesConfiguredGRPCForOpenAndCloseSignals(t *testing.T) {
 
 	job := newAITradeTestJob(t, stgy)
 	stgy.OnBatchJobs([]*strat.StratJob{job})
-	if len(job.Entrys) != 1 || job.Entrys[0].Tag != "long" || job.Entrys[0].Short {
-		t.Fatalf("long prediction did not open a long order: %+v", job.Entrys)
+	snap := engine.Of(job).ExecutionSnapshot()
+	if job.Orders().PendingEntries() != 1 || snap.Entrys[0].Tag != "long" || snap.Entrys[0].Short {
+		t.Fatalf("long prediction did not open a long order: %+v", snap.Entrys)
 	}
 
 	requests, hadDeadline := server.snapshot()
@@ -143,18 +147,18 @@ func TestAITradeUsesConfiguredGRPCForOpenAndCloseSignals(t *testing.T) {
 		t.Fatalf("info shape = %v, want %v", got, want)
 	}
 
-	job.LongOrders = []*ormo.InOutOrder{{IOrder: &ormo.IOrder{Short: false}}}
+	engine.Of(job).Eng().SetProjectedOrders([]*ormo.InOutOrder{{IOrder: &ormo.IOrder{Short: false}}}, nil)
 	stgy.OnBatchJobs([]*strat.StratJob{job})
-	if len(job.Exits) != 1 || job.Exits[0].Tag != "exit_long" || job.Exits[0].Dirt != core.OdDirtLong {
-		t.Fatalf("short prediction did not close the long order: %+v", job.Exits)
+	snap = engine.Of(job).ExecutionSnapshot()
+	if job.Orders().PendingExits() != 1 || snap.Exits[0].Tag != "exit_long" || snap.Exits[0].Dirt != core.OdDirtLong {
+		t.Fatalf("short prediction did not close the long order: %+v", snap.Exits)
 	}
-	if len(job.Entrys) != 2 || !job.Entrys[1].Short || job.Entrys[1].Tag != "short" {
-		t.Fatalf("short prediction did not open a short order: %+v", job.Entrys)
+	if job.Orders().PendingEntries() != 2 || !snap.Entrys[1].Short || snap.Entrys[1].Tag != "short" {
+		t.Fatalf("short prediction did not open a short order: %+v", snap.Entrys)
 	}
 }
 
 func TestAITradeSkipsUnreadyFeaturesAndTimesOutInference(t *testing.T) {
-	configureAITradeTest(t)
 	server := &aiInferTestServer{delay: true}
 	stgy := AITrade(&config.RunPolicyConfig{More: map[string]interface{}{
 		aiGRPCAddrKey:      startAIInferTestServer(t, server),
@@ -170,18 +174,19 @@ func TestAITradeSkipsUnreadyFeaturesAndTimesOutInference(t *testing.T) {
 		t.Fatalf("unready feature job unexpectedly called RPC %d times", len(requests))
 	}
 
-	stgy.OnData(job, strat.DataEvent{
-		DataFields: job.DataHub.Get("1h", orm.SeriesSourceKline, job.Symbol.ID),
+	stgy.OnData(job, &strat.DataEvent{
+		DataFields: job.DataHub.Get("1h", orm.SeriesSourceKline, job.Ins.ID),
 		Role:       strat.DataRoleInfo,
-		Symbol:     job.Symbol,
+		Symbol:     job.Ins,
 	})
 	start := time.Now()
 	stgy.OnBatchJobs([]*strat.StratJob{job})
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("inference ignored configured timeout: %v", elapsed)
 	}
-	if len(job.Entrys) != 0 || len(job.Exits) != 0 {
-		t.Fatalf("timed out inference mutated orders: entries=%+v exits=%+v", job.Entrys, job.Exits)
+	if job.Orders().PendingEntries() != 0 || job.Orders().PendingExits() != 0 {
+		snap := engine.Of(job).ExecutionSnapshot()
+		t.Fatalf("timed out inference mutated orders: entries=%+v exits=%+v", snap.Entrys, snap.Exits)
 	}
 	requests, hadDeadline := server.snapshot()
 	if len(requests) != 1 || !hadDeadline {
@@ -189,21 +194,10 @@ func TestAITradeSkipsUnreadyFeaturesAndTimesOutInference(t *testing.T) {
 	}
 }
 
-func configureAITradeTest(t *testing.T) {
-	t.Helper()
-	oldStake, oldOpenVolRate := config.StakeAmount, config.OpenVolRate
-	config.StakeAmount = 100
-	config.OpenVolRate = 1
-	t.Cleanup(func() {
-		config.StakeAmount = oldStake
-		config.OpenVolRate = oldOpenVolRate
-	})
-}
-
 func TestAITradeUsesOnDataOnly(t *testing.T) {
 	stgy := AITrade(&config.RunPolicyConfig{})
-	if stgy.OnData == nil || stgy.OnBar != nil || stgy.OnInfoBar != nil {
-		t.Fatalf("callbacks not fully migrated: OnData=%v OnBar=%v OnInfoBar=%v",
-			stgy.OnData != nil, stgy.OnBar != nil, stgy.OnInfoBar != nil)
+	if stgy.OnData == nil || stgy.OnBar != nil || stgy.OnBatchJobs == nil {
+		t.Fatalf("callbacks not fully migrated: OnData=%v OnBar=%v OnBatchJobs=%v",
+			stgy.OnData != nil, stgy.OnBar != nil, stgy.OnBatchJobs != nil)
 	}
 }

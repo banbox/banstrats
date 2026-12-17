@@ -1,14 +1,14 @@
 package rpc_ai
 
 import (
-	"github.com/banbox/banbot/biz"
+	"github.com/banbox/banbot/data/feaserver"
 	"github.com/banbox/banbot/strat"
-	"github.com/banbox/banbot/utils"
 	"github.com/banbox/banexg"
 	"github.com/banbox/banexg/errs"
 	ta "github.com/banbox/banta"
 	"gonum.org/v1/gonum/floats"
 	"gonum.org/v1/gonum/mat"
+	"gonum.org/v1/gonum/stat"
 	"math"
 	"sync"
 )
@@ -79,10 +79,10 @@ func getFutBounds(arr []*banexg.Kline) (float64, float64, float64, float64) {
 	return first, upper, lower, chgVal
 }
 
-func matToNumArr(m *mat.Dense) *biz.NumArr {
+func matToNumArr(m *mat.Dense) *feaserver.NumArr {
 	data := m.RawMatrix().Data
 	row, col := m.Dims()
-	return &biz.NumArr{Data: data, Shape: []int32{int32(row), int32(col)}}
+	return &feaserver.NumArr{Data: data, Shape: []int32{int32(row), int32(col)}}
 }
 
 func onAiFeatures(e *ta.BarEnv, num int) *mat.Dense {
@@ -166,18 +166,18 @@ type BatchMap struct {
 	envs     []*ta.BarEnv
 	mux      sync.Mutex
 	curBarMS int64 // 当前bar的13位毫秒时间戳
-	data     map[string]*biz.NumArr
+	data     map[string]*feaserver.NumArr
 	maxSize  int
 }
 
 func NewBatchMap(size int) *BatchMap {
 	return &BatchMap{
-		data:    make(map[string]*biz.NumArr),
+		data:    make(map[string]*feaserver.NumArr),
 		maxSize: size,
 	}
 }
 
-func (b *BatchMap) Add(rsp biz.FeaFeeder_SubFeaturesServer, e *ta.BarEnv, barMs int64, items map[string]*biz.NumArr) *errs.Error {
+func (b *BatchMap) Add(rsp feaserver.FeaFeeder_SubFeaturesServer, e *ta.BarEnv, barMs int64, items map[string]*feaserver.NumArr) *errs.Error {
 	b.mux.Lock()
 	defer b.mux.Unlock()
 	if barMs > b.curBarMS {
@@ -188,11 +188,11 @@ func (b *BatchMap) Add(rsp biz.FeaFeeder_SubFeaturesServer, e *ta.BarEnv, barMs 
 			if err_ != nil {
 				return errs.New(errs.CodeRunTime, err_)
 			}
-			b.data["corr"] = &biz.NumArr{
+			b.data["corr"] = &feaserver.NumArr{
 				Data:  corrs,
 				Shape: []int32{int32(oldLen), 2},
 			}
-			err_ = rsp.Send(&biz.ArrMap{
+			err_ = rsp.Send(&feaserver.ArrMap{
 				Codes: b.codes,
 				Mats:  b.data,
 			})
@@ -200,7 +200,7 @@ func (b *BatchMap) Add(rsp biz.FeaFeeder_SubFeaturesServer, e *ta.BarEnv, barMs 
 				return errs.New(errs.CodeRunTime, err_)
 			}
 			b.codes = make([]string, 0, b.maxSize)
-			b.data = make(map[string]*biz.NumArr)
+			b.data = make(map[string]*feaserver.NumArr)
 			b.envs = make([]*ta.BarEnv, 0, b.maxSize)
 		}
 		b.curBarMS = barMs
@@ -228,11 +228,90 @@ func getEnvsCorr(envs []*ta.BarEnv, hisNum int) ([]float64, error) {
 		}
 		return res, nil
 	}
-	_, avgs, err := utils.CalcEnvsCorr(envs, hisNum)
+	_, avgs, err := calcEnvsCorr(envs, hisNum)
 	res := make([]float64, 0, len(avgs)*2)
 	avg := floats.Sum(avgs) / float64(len(avgs))
 	for _, v := range avgs {
 		res = append(res, avg, v)
 	}
 	return res, err
+}
+
+// calcEnvsCorr 计算多个品种最近hisNum个收盘价变化率的相关矩阵及每个品种与其他品种的平均相关系数。
+// 引擎已移除utils.CalcEnvsCorr，此处保留等价的本地实现。
+func calcEnvsCorr(envs []*ta.BarEnv, hisNum int) (*mat.SymDense, []float64, error) {
+	if len(envs) < 2 {
+		return nil, nil, nil
+	}
+	// 可能envs最新时间戳不一致，查找数量最多的时间戳
+	stamps := make(map[int64]int)
+	for _, e := range envs {
+		stamps[e.TimeStart]++
+	}
+	var stamp int64
+	var count int
+	for st, cnt := range stamps {
+		if cnt > count {
+			stamp = st
+			count = cnt
+		}
+	}
+	data := make([][]float64, 0, len(envs))
+	for _, e := range envs {
+		offset := max(0, int((e.TimeStart-stamp)/e.TFMSecs))
+		data = append(data, e.Close.Range(offset, offset+hisNum))
+	}
+	return calcCorrMat(hisNum, data)
+}
+
+// calcCorrMat 按收益率(对数化的涨跌幅，保留符号)计算相关矩阵；不足arrLen的序列前补0。
+func calcCorrMat(arrLen int, dataArr [][]float64) (*mat.SymDense, []float64, error) {
+	if len(dataArr) <= 1 {
+		return nil, nil, errs.NewMsg(errs.CodeParamInvalid, "at least two data series are required to calculate correlation")
+	}
+	resArr := make([][]float64, 0, len(dataArr))
+	for _, arr := range dataArr {
+		if len(arr) == 0 {
+			resArr = append(resArr, nil)
+			continue
+		}
+		pfts := make([]float64, 0, len(arr)-1)
+		for i, b := range arr[1:] {
+			pft := b/arr[i] - 1
+			lnPft := math.Log1p(math.Abs(pft))
+			if pft < 0 {
+				lnPft = -lnPft
+			}
+			pfts = append(pfts, lnPft)
+		}
+		resArr = append(resArr, pfts)
+	}
+	numAssets := len(resArr)
+	for i, col := range resArr {
+		if len(col) > arrLen {
+			return nil, nil, errs.NewMsg(errs.CodeParamInvalid, "col %v length %v should <= arrLen %v", i, len(col), arrLen)
+		} else if len(col) < arrLen {
+			resArr[i] = append(make([]float64, arrLen-len(col)), col...)
+		}
+	}
+	matrixData := make([]float64, 0, numAssets*arrLen)
+	for i := 0; i < arrLen; i++ {
+		for j := 0; j < numAssets; j++ {
+			matrixData = append(matrixData, resArr[j][i])
+		}
+	}
+	returnsMat := mat.NewDense(arrLen, numAssets, matrixData)
+	corrMat := mat.NewSymDense(numAssets, nil)
+	stat.CorrelationMatrix(corrMat, returnsMat, nil)
+	avgs := make([]float64, 0, numAssets)
+	for i := 0; i < numAssets; i++ {
+		var sum float64
+		for j := 0; j < numAssets; j++ {
+			if i != j {
+				sum += corrMat.At(i, j)
+			}
+		}
+		avgs = append(avgs, sum/float64(numAssets-1))
+	}
+	return corrMat, avgs, nil
 }

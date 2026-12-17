@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/banbox/banbot/data"
+	"github.com/banbox/banbot/data/source"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banbot/strat"
 )
@@ -41,7 +41,11 @@ func TestBinanceLongShortSourceInfo(t *testing.T) {
 }
 
 func TestBinanceLongShortRegistersSource(t *testing.T) {
-	src := data.GetDataSource(SourceName)
+	cat, err := source.RuntimeCatalogFromRegisteredSources()
+	if err != nil {
+		t.Fatalf("RuntimeCatalogFromRegisteredSources returned error: %v", err)
+	}
+	src := cat.GetDataSource(SourceName)
 	if src == nil {
 		t.Fatalf("expected %s to be registered during package init", SourceName)
 	}
@@ -281,7 +285,7 @@ func TestBinanceLongShortSubscribeLive(t *testing.T) {
 func validSub(symbol, timeframe string) *strat.DataSub {
 	return &strat.DataSub{
 		Source:    SourceName,
-		ExSymbol:  &orm.ExSymbol{ID: 1, Symbol: symbol, Exchange: "binance", Market: "future"},
+		Ins:       &orm.Instrument{ID: 1, Symbol: symbol, Scope: "binance", Kind: orm.KindPerp},
 		TimeFrame: timeframe,
 	}
 }

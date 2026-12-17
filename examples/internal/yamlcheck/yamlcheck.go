@@ -13,24 +13,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	botconfig "github.com/banbox/banbot/config"
 	"github.com/banbox/banbot/core"
-	"github.com/banbox/banbot/factor"
+	"github.com/banbox/banbot/execution/dnum"
+	finputs "github.com/banbox/banbot/factor/inputs"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banexg/utils"
 	"github.com/go-viper/mapstructure/v2"
-	"github.com/shopspring/decimal"
 )
 
 // Load merges overlays (relative paths) with the real unified YAML loader, without
 // the default configs or a data directory.
-func Load(dataDir string, paths ...string) (*botconfig.RunSpec, error) {
-	spec, err := botconfig.LoadRunSpec(&botconfig.CmdArgs{NoDefault: true, DataDir: dataDir, Configs: botconfig.ArrString(paths)}, false)
+func Load(dataDir string, paths ...string) (*botconfig.Spec, error) {
+	spec, err := botconfig.LoadSpec(&botconfig.LoadOptions{NoDefault: true, DataDir: dataDir, Configs: botconfig.ArrString(paths), TimeRangeOptional: true}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -57,19 +60,22 @@ func Decode(fields map[string]any, target any) error {
 				case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 					f := float64(v.Int())
 					return &f, nil
+				case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+					f := float64(v.Uint())
+					return &f, nil
 				case reflect.Float32, reflect.Float64:
 					f := v.Float()
 					return &f, nil
 				}
 			}
-			if to == reflect.TypeOf(decimal.Decimal{}) {
+			if to == reflect.TypeOf(dnum.Dec{}) {
 				switch n := value.(type) {
 				case string:
-					return decimal.NewFromString(n)
+					return dnum.NewFromString(n)
 				case float64:
-					return decimal.NewFromFloat(n), nil
+					return dnum.NewFromFloat(n), nil
 				case int:
-					return decimal.NewFromInt(int64(n)), nil
+					return dnum.NewFromInt(int64(n)), nil
 				}
 			}
 			return value, nil
@@ -83,11 +89,11 @@ func Decode(fields map[string]any, target any) error {
 
 // Draft derives and statically validates the runner.Config of the index-th factor
 // run_policy item in a weights replay.
-func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
-	u := spec.Config()
-	var policy *botconfig.PolicyV2
+func Draft(spec *botconfig.Spec, index int) (runner.Config, error) {
+	u := spec.View()
+	var policy *botconfig.RunPolicyConfig
 	seen := 0
-	for _, item := range u.RunPolicy {
+	for _, item := range u.Policies {
 		if item.Engine != botconfig.EngineFactor {
 			continue
 		}
@@ -100,15 +106,20 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 	if policy == nil {
 		return runner.Config{}, errors.New("yamlcheck: no such factor policy")
 	}
-	c := runner.Config{Mode: runner.Weights, MaxRecords: 100000, MaxPending: 64, LatencyMS: 1, ExpiryMS: 60000, InitialNAV: 10000, Definition: policy.Name, Factor: research.DefaultMomentumVolConfig()}
-	c.Manifest = research.ManifestSpec{CodeRevision: core.Version, Currency: "USD", Portfolio: research.PortfolioDefinition{K: 10, LongNotional: .5, ShortNotional: .5, Mode: factor.Full}}
-	if len(u.Root.StakeCurrency) > 0 {
-		c.Manifest.Currency = u.Root.StakeCurrency[0]
+	c := runner.Config{
+		Mode:           runner.Weights,
+		AccountConfig:  runner.AccountConfig{InitialNAV: 10000},
+		DecisionConfig: runner.DecisionConfig{LatencyMS: 1, ExpiryMS: 60000, Definition: policy.Name, Factor: research.DefaultMomentumVolConfig()},
+		OutputConfig:   runner.OutputConfig{MaxRecords: 100000, MaxPending: 64},
+	}
+	c.Manifest = research.ManifestSpec{CodeRevision: core.Version, Currency: "USD", Portfolio: research.PortfolioDefinition{K: 10, LongNotional: .5, ShortNotional: .5, Mode: fportfolio.Full}}
+	if u.BaseCurrency != "" {
+		c.Manifest.Currency = u.BaseCurrency
 	}
 	timeframe := "1h"
 	frames := policy.RunTimeframes
 	if len(frames) == 0 {
-		frames = u.Root.RunTimeframes
+		frames = u.RunTimeframes
 	}
 	if len(frames) > 1 {
 		return c, errors.New("one decision timeframe is required")
@@ -122,9 +133,20 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 	}
 	c.DecisionInterval, c.Factor.TimeFrame = int64(seconds)*1000, timeframe
 	c.Manifest.Labels = []research.LabelSpec{{Name: timeframe, Kind: research.ExecutableReturn, Horizon: c.DecisionInterval, PeriodsPerYear: 365.25 * 86400000 / float64(c.DecisionInterval)}}
-	c.StrategyID, c.AccountID = policy.ID, "default"
+	c.StrategyID, c.AccountID = policy.StrategyID, policy.Account
 	if c.StrategyID == "" {
 		c.StrategyID = policy.Name
+	}
+	if c.AccountID == "" && u.Accounts["default"] == nil {
+		for _, name := range slices.Sorted(maps.Keys(u.Accounts)) {
+			if account := u.Accounts[name]; account != nil && !account.NoTrade {
+				c.AccountID = name
+				break
+			}
+		}
+	}
+	if c.AccountID == "" {
+		c.AccountID = "default"
 	}
 	for key, value := range policy.Params {
 		switch key {
@@ -153,9 +175,12 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 	if err := Decode(fields, &c); err != nil {
 		return c, err
 	}
+	if policy.Factor["universe"] != nil && policy.Factor["rolling_universe"] != nil {
+		return c, errors.New("universe and rolling_universe cannot both be set")
+	}
 	for _, key := range []string{"universe", "rolling_universe"} {
 		if raw, ok := policy.Factor[key].(map[string]any); ok {
-			var rolling factor.RollingUniverseConfig
+			var rolling finputs.RollingUniverseConfig
 			if err := Decode(raw, &rolling); err != nil {
 				return c, err
 			}
@@ -163,6 +188,9 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 		}
 	}
 	if portfolio, ok := policy.Factor["portfolio"].(map[string]any); ok {
+		if portfolio["universe"] != nil && portfolio["rolling_universe"] != nil {
+			return c, errors.New("portfolio.universe and portfolio.rolling_universe cannot both be set")
+		}
 		copied := make(map[string]any, len(portfolio))
 		for key, value := range portfolio {
 			if key == "rolling_universe" {
@@ -178,8 +206,21 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 		}
 	}
 	if decision, ok := policy.Factor["decision"].(map[string]any); ok {
-		mapped := map[string]string{"interval_ms": "DecisionInterval", "delay_ms": "DecisionDelayMS", "latency_ms": "LatencyMS", "expiry_ms": "ExpiryMS", "max_pending": "MaxPending"}
+		if enabled, _ := decision["source_event_decisions"].(bool); enabled {
+			source, _ := decision["source"].(string)
+			clockFrame, _ := decision["timeframe"].(string)
+			if source == "" || clockFrame == "" {
+				return c, errors.New("source-event decisions require explicit decision.source and decision.timeframe")
+			}
+			c.Factor.Source, c.Factor.TimeFrame = source, clockFrame
+		} else if decision["source"] != nil || decision["timeframe"] != nil {
+			return c, errors.New("decision.source/timeframe require source_event_decisions")
+		}
+		mapped := map[string]string{"interval_ms": "DecisionInterval", "delay_ms": "DecisionDelayMS", "latency_ms": "LatencyMS", "expiry_ms": "ExpiryMS", "max_pending": "MaxPending", "source_event_decisions": "SourceEventDecisions"}
 		for key, value := range decision {
+			if key == "source" || key == "timeframe" {
+				continue
+			}
 			name := mapped[key]
 			if name == "" {
 				return c, fmt.Errorf("unsupported decision key %s", key)
@@ -191,16 +232,38 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 	}
 	if researchFields, ok := policy.Factor["research"].(map[string]any); ok {
 		for key, value := range researchFields {
-			if key != "labels" {
+			switch key {
+			case "labels":
+				if err := Decode(map[string]any{"Labels": value}, &c.Manifest); err != nil {
+					return c, err
+				}
+			case "label_wait_ms":
+				if err := Decode(map[string]any{"LabelWaitMS": value}, &c); err != nil {
+					return c, err
+				}
+			case "panel":
+				mode, isString := value.(string)
+				mode = strings.ToLower(strings.TrimSpace(mode))
+				if !isString || mode != "" && mode != "all" && mode != "none" {
+					return c, fmt.Errorf("research.panel must be all or none, got %v", value)
+				}
+				if c.Panel = mode; mode == "all" {
+					c.Panel = ""
+				}
+			default:
 				return c, fmt.Errorf("unsupported research key %s", key)
-			}
-			if err := Decode(map[string]any{"Labels": value}, &c.Manifest); err != nil {
-				return c, err
 			}
 		}
 	}
 	if c.Expressions != nil {
-		c.Definition = ""
+		// policy.name identifies a strategy; only factor.definition selects a Go builder.
+		explicitDefinition := false
+		for key := range policy.Factor {
+			explicitDefinition = explicitDefinition || strings.EqualFold(key, "definition")
+		}
+		if !explicitDefinition {
+			c.Definition = ""
+		}
 		if c.Expressions.TimeFrame == "" {
 			c.Expressions.TimeFrame = timeframe
 		}
@@ -215,6 +278,9 @@ func Draft(spec *botconfig.RunSpec, index int) (runner.Config, error) {
 		c.Manifest.Parameters[key] = value
 	}
 	if funding, ok := u.Execution["funding_policy"].(string); ok {
+		c.Manifest.Costs.FundingPolicy = funding
+	}
+	if funding, ok := u.AccountExecution[c.AccountID]["funding_policy"].(string); ok {
 		c.Manifest.Costs.FundingPolicy = funding
 	}
 	if c.Manifest.Costs.FundingPolicy == "required-stream" || c.Manifest.Costs.FundingPolicy == "storage" {

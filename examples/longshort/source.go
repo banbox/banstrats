@@ -7,12 +7,14 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
-	"github.com/banbox/banbot/data"
-	"github.com/banbox/banbot/exg"
+	"github.com/banbox/banbot/data/source"
 	"github.com/banbox/banbot/orm"
+	ormseries "github.com/banbox/banbot/orm/series"
 	"github.com/banbox/banbot/strat"
-	banbinance "github.com/banbox/banexg/binance"
+	"github.com/banbox/banexg"
+	banbinance "github.com/banbox/banexg/exchanges/binance"
 	utils2 "github.com/banbox/banexg/utils"
 )
 
@@ -43,6 +45,8 @@ type FetchRequest struct {
 	Method   string
 	Endpoint string
 	Params   map[string]interface{}
+	// Ins is the instrument being fetched; the default fetcher resolves its data venue from it.
+	Ins *orm.Instrument
 }
 
 type FetchFunc func(ctx context.Context, req FetchRequest) ([]byte, error)
@@ -53,6 +57,9 @@ type Source struct {
 	method    string
 	tfMS      int64
 	fetchFunc FetchFunc
+
+	mu  sync.RWMutex
+	env source.Env
 }
 
 type ratioRow struct {
@@ -70,11 +77,17 @@ func init() {
 }
 
 func RegisterDefaultSource() error {
-	src, err := NewSource(DefaultTimeframe, nil)
-	if err != nil {
+	if _, err := NewSource(DefaultTimeframe, nil); err != nil {
 		return err
 	}
-	return data.RegisterFuncDataSource(src.Info(), src.FetchHistory, src.SubscribeLive)
+	// Every Runtime gets its own Source so BindEnv can attach that runtime's data venue.
+	return source.RegisterDataSourceFactory(SourceName, func() source.DataSource {
+		src, err := NewSource(DefaultTimeframe, nil)
+		if err != nil {
+			panic(fmt.Sprintf("%s: %v", SourceName, err))
+		}
+		return src
+	})
 }
 
 func NewSource(timeframe string, fetchFunc FetchFunc) (*Source, error) {
@@ -84,9 +97,6 @@ func NewSource(timeframe string, fetchFunc FetchFunc) (*Source, error) {
 	tfMS := int64(utils2.TFToSecs(timeframe)) * 1000
 	if tfMS <= 0 {
 		return nil, fmt.Errorf("%s timeframe %q is invalid", SourceName, timeframe)
-	}
-	if fetchFunc == nil {
-		fetchFunc = defaultFetchFunc
 	}
 	src := &Source{
 		endpoint:  EndpointPath,
@@ -109,20 +119,41 @@ func NewSource(timeframe string, fetchFunc FetchFunc) (*Source, error) {
 			},
 		},
 	}
-	if err := orm.ValidateSeriesInfo(src.info); err != nil {
+	if src.fetchFunc == nil {
+		src.fetchFunc = src.defaultFetchFunc
+	}
+	if err := ormseries.ValidateSeriesInfo(src.info); err != nil {
 		return nil, err
 	}
 	return src, nil
 }
 
-func defaultFetchFunc(ctx context.Context, req FetchRequest) ([]byte, error) {
+// BindEnv implements source.EnvBinder: the runtime supplies the data venue of each instrument.
+func (s *Source) BindEnv(env source.Env) {
+	s.mu.Lock()
+	s.env = env
+	s.mu.Unlock()
+}
+
+func (s *Source) venue(ins *orm.Instrument) banexg.Venue {
+	s.mu.RLock()
+	env := s.env
+	s.mu.RUnlock()
+	if env == nil || ins == nil {
+		return nil
+	}
+	return env.DataVenue(ins)
+}
+
+func (s *Source) defaultFetchFunc(ctx context.Context, req FetchRequest) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if exg.Default == nil {
-		return nil, fmt.Errorf("default exchange is not configured")
+	exchange := s.venue(req.Ins)
+	if exchange == nil {
+		return nil, fmt.Errorf("data venue is not configured")
 	}
-	rsp, err := exg.Default.Call(req.Method, cloneParams(req.Params))
+	rsp, err := exchange.Call(req.Method, cloneParams(req.Params))
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +229,7 @@ func (s *Source) FetchHistory(ctx context.Context, sub *strat.DataSub, startMS, 
 
 // SubscribeLive is intentionally a validation-only no-op until Binance exposes a
 // supported long/short stream that can feed the shared DataSink contract.
-func (s *Source) SubscribeLive(ctx context.Context, subs []*strat.DataSub, sink data.DataSink) error {
+func (s *Source) SubscribeLive(ctx context.Context, subs []*strat.DataSub, sink source.DataSink) error {
 	if err := ctx.Err(); err != nil {
 		return s.wrapErr(nil, "subscribe", "context canceled: %v", err)
 	}
@@ -211,7 +242,7 @@ func (s *Source) SubscribeLive(ctx context.Context, subs []*strat.DataSub, sink 
 }
 
 func (s *Source) validateSub(sub *strat.DataSub) (*strat.DataSub, error) {
-	normalized, err := data.NormalizeDataSub(s.info, sub)
+	normalized, err := source.NormalizeDataSub(s.info, sub)
 	if err != nil {
 		return nil, s.wrapErr(sub, "request", "%v", err)
 	}
@@ -229,7 +260,7 @@ func (s *Source) buildRequest(sub *strat.DataSub, startMS, endMS int64) (FetchRe
 	if endMS <= startMS {
 		return FetchRequest{}, s.wrapErr(normalized, "request", "endTime must be greater than startTime")
 	}
-	symbol, err := binanceSymbol(normalized.ExSymbol.Symbol)
+	symbol, err := s.binanceSymbol(normalized.Ins)
 	if err != nil {
 		return FetchRequest{}, s.wrapErr(normalized, "request", "%v", err)
 	}
@@ -243,6 +274,7 @@ func (s *Source) buildRequest(sub *strat.DataSub, startMS, endMS int64) (FetchRe
 	return FetchRequest{
 		Method:   s.method,
 		Endpoint: s.endpoint,
+		Ins:      normalized.Ins,
 		Params: map[string]interface{}{
 			"symbol":    symbol,
 			"period":    s.info.TimeFrame,
@@ -276,28 +308,28 @@ func (s *Source) normalizeRow(sub *strat.DataSub, idx int, item ratioRow) (*orm.
 	if strings.TrimSpace(item.Symbol) == "" {
 		return nil, s.wrapErr(sub, "parse", "row[%d] missing field symbol", idx)
 	}
-	if sub != nil && sub.ExSymbol != nil && strings.TrimSpace(sub.ExSymbol.Symbol) != "" {
-		expected, err := binanceSymbol(sub.ExSymbol.Symbol)
+	if sub != nil && sub.Ins != nil && strings.TrimSpace(sub.Ins.Symbol) != "" {
+		expected, err := s.binanceSymbol(sub.Ins)
 		if err != nil {
 			return nil, s.wrapErr(sub, "parse", "row[%d] %v", idx, err)
 		}
-		if item.Symbol != sub.ExSymbol.Symbol && item.Symbol != expected {
-			return nil, s.wrapErr(sub, "parse", "row[%d] symbol %q does not match sub symbol %q", idx, item.Symbol, sub.ExSymbol.Symbol)
+		if item.Symbol != sub.Ins.Symbol && item.Symbol != expected {
+			return nil, s.wrapErr(sub, "parse", "row[%d] symbol %q does not match sub symbol %q", idx, item.Symbol, sub.Ins.Symbol)
 		}
 	}
-	timeMS, err := data.ParseJSONInt(item.Timestamp, "timestamp")
+	timeMS, err := source.ParseJSONInt(item.Timestamp, "timestamp")
 	if err != nil {
 		return nil, s.wrapErr(sub, "parse", "row[%d] %v", idx, err)
 	}
-	longAccount, err := data.ParseJSONFloat(item.LongAccount, "longAccount")
+	longAccount, err := source.ParseJSONFloat(item.LongAccount, "longAccount")
 	if err != nil {
 		return nil, s.wrapErr(sub, "parse", "row[%d] %v", idx, err)
 	}
-	shortAccount, err := data.ParseJSONFloat(item.ShortAccount, "shortAccount")
+	shortAccount, err := source.ParseJSONFloat(item.ShortAccount, "shortAccount")
 	if err != nil {
 		return nil, s.wrapErr(sub, "parse", "row[%d] %v", idx, err)
 	}
-	ratio, err := data.ParseJSONFloat(item.LongShortRatio, "longShortRatio")
+	ratio, err := source.ParseJSONFloat(item.LongShortRatio, "longShortRatio")
 	if err != nil {
 		return nil, s.wrapErr(sub, "parse", "row[%d] %v", idx, err)
 	}
@@ -314,13 +346,17 @@ func (s *Source) normalizeRow(sub *strat.DataSub, idx int, item ratioRow) (*orm.
 	}, nil
 }
 
-func binanceSymbol(symbol string) (string, error) {
+func (s *Source) binanceSymbol(ins *orm.Instrument) (string, error) {
+	symbol := ""
+	if ins != nil {
+		symbol = ins.Symbol
+	}
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
 		return "", fmt.Errorf("symbol is required")
 	}
-	if exg.Default != nil {
-		if market, err := exg.Default.GetMarket(symbol); err == nil && market != nil && market.ID != "" {
+	if exchange := s.venue(ins); exchange != nil {
+		if market, err := exchange.GetMarket(symbol); err == nil && market != nil && market.ID != "" {
 			return market.ID, nil
 		}
 	}
@@ -338,8 +374,8 @@ func (s *Source) wrapErr(sub *strat.DataSub, phase, format string, args ...any) 
 	symbol := ""
 	tf := s.info.TimeFrame
 	if sub != nil {
-		if sub.ExSymbol != nil {
-			symbol = sub.ExSymbol.Symbol
+		if sub.Ins != nil {
+			symbol = sub.Ins.Symbol
 		}
 		if sub.TimeFrame != "" {
 			tf = sub.TimeFrame
@@ -349,4 +385,4 @@ func (s *Source) wrapErr(sub *strat.DataSub, phase, format string, args ...any) 
 	return fmt.Errorf("source=%s symbol=%s timeframe=%s endpoint=%s phase=%s: %s", s.info.Name, symbol, tf, s.endpoint, phase, msg)
 }
 
-var _ data.DataSource = (*Source)(nil)
+var _ source.DataSource = (*Source)(nil)

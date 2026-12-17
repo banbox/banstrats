@@ -10,15 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/banbox/banbot/biz"
-	"github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/core"
-	"github.com/banbox/banbot/exg"
-	"github.com/banbox/banbot/opt"
-	"github.com/banbox/banbot/orm"
-	"github.com/banbox/banbot/utils"
-	"github.com/banbox/banexg"
-	"github.com/banbox/banexg/errs"
+	"github.com/banbox/banbot/cli/cmdkit"
 	"github.com/banbox/banexg/log"
 	"go.uber.org/zap"
 )
@@ -33,9 +25,9 @@ func genChartDemo() {
 		values[i] = math.Pow(float64(i), 1.5)
 		labels[i] = strconv.Itoa(i)
 	}
-	g := opt.Chart{
+	g := chartData{
 		Labels: labels,
-		Datasets: []*opt.ChartDs{
+		Datasets: []*chartDs{
 			{
 				Label:       "pow(x, 1.5)",
 				Data:        values,
@@ -43,27 +35,26 @@ func genChartDemo() {
 			},
 		},
 	}
-	g.DumpFile("D:/dump_pairs2.html")
+	_ = g.dumpFile("D:/dump_pairs2.html", chartTpl)
 }
 
-// GenAnyChart 生成任意K线图表示例
-func genAnyChart(exgName, market, symbol, tf, timeRange string) error {
-	klines, err := getKline(&config.CmdArgs{}, exgName, market, symbol, tf, timeRange)
+// genAnyChart 生成任意K线图表示例
+func genAnyChart(common *cmdkit.Common, market, symbol, tf, timeRange string) error {
+	klines, err := getKline(common, market, symbol, tf, timeRange)
 	if err != nil {
 		return err
 	}
 
-	// 4. 准备图表数据
+	// 准备图表数据
 	labels := make([]string, len(klines))
 	prices := make([]float64, len(klines))
-
 	for i, k := range klines {
-		labels[i] = time.Unix(k.Time/1000, 0).Format("2006-01-02")
+		labels[i] = time.UnixMilli(k.Time).UTC().Format("2006-01-02")
 		prices[i] = k.Close
 	}
 
-	// 5. 创建数据集
-	datasets := []*opt.ChartDs{
+	// 创建数据集
+	datasets := []*chartDs{
 		{
 			Label:       fmt.Sprintf("%s Close Price", symbol),
 			Data:        prices,
@@ -71,9 +62,9 @@ func genAnyChart(exgName, market, symbol, tf, timeRange string) error {
 		},
 	}
 
-	// 6. 生成图表
-	title := fmt.Sprintf("%s %s %s Chart", exgName, symbol, tf)
-	g := &opt.Chart{
+	// 生成图表
+	title := fmt.Sprintf("%s %s %s Chart", cmpMarket(market), symbol, tf)
+	g := &chartData{
 		TplData:   chartTpl,
 		Title:     title,
 		Labels:    labels,
@@ -81,7 +72,7 @@ func genAnyChart(exgName, market, symbol, tf, timeRange string) error {
 		Precision: 2,
 	}
 
-	// 7. 保存并打开文件
+	// 保存并打开文件
 	workDir, err := os.Getwd()
 	if err != nil {
 		return err
@@ -92,46 +83,21 @@ func genAnyChart(exgName, market, symbol, tf, timeRange string) error {
 	}
 
 	symbolClean := strings.ReplaceAll(strings.ReplaceAll(symbol, "/", ""), ":", "_")
-	outPath := filepath.Join(outDir, fmt.Sprintf("%s_%s_%s.html", exgName, symbolClean, tf))
-
-	if err := g.DumpFile(outPath); err != nil {
+	outPath := filepath.Join(outDir, fmt.Sprintf("%s_%s_%s.html", cmpMarket(market), symbolClean, tf))
+	if err := g.dumpFile(outPath, chartTpl); err != nil {
 		return err
 	}
 
 	log.Info("chart generated", zap.String("path", outPath))
-	_ = utils.OpenBrowser("file://" + outPath)
+	_ = openBrowser("file://" + outPath)
 	return nil
 }
 
-func getKline(args *config.CmdArgs, exgName, market, symbol, tf, timeRange string) ([]*banexg.Kline, error) {
-	startMS, endMS, parseErr := config.ParseTimeRange(timeRange)
-	if parseErr != nil {
-		return nil, fmt.Errorf("invalid chart time range %q: %w", timeRange, parseErr)
+// cmpMarket 返回用于标题和文件名的市场标签；未指定时为"default"。
+func cmpMarket(market string) string {
+	label := strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(market)
+	if label == "" {
+		return "default"
 	}
-
-	core.SetRunMode(core.RunModeOther)
-	if err := biz.SetupComs(args); err != nil {
-		return nil, err
-	}
-
-	exchange, err := exg.GetWith(exgName, market, "")
-	if err != nil {
-		return nil, err
-	}
-	err = orm.InitExg(exchange)
-	if err != nil {
-		return nil, err
-	}
-	exs, err := orm.GetExSymbol(exchange, symbol)
-	if err != nil {
-		return nil, err
-	}
-	_, klines, err := orm.AutoFetchOHLCV(exchange, exs, tf, startMS, endMS, 0, false, nil)
-	if err != nil {
-		return nil, err
-	}
-	if len(klines) == 0 {
-		return nil, errs.NewMsg(errs.CodeRunTime, "no kline data got")
-	}
-	return klines, nil
+	return label
 }

@@ -2,7 +2,8 @@ package statarb
 
 import (
 	"github.com/banbox/banbot/factor/runner"
-	"github.com/banbox/banbot/factor/statistics"
+	"github.com/banbox/banbot/factor/stat"
+	fstatarb "github.com/banbox/banbot/factor/strategies/statarb"
 )
 
 // basketSpec trades two 3-leg baskets. Weights come from a rolling Johansen
@@ -21,9 +22,9 @@ import (
 //	dynamicWeights           1: refit weights while holding instead of freezing them at entry
 //	driftBand, inverseVol    as in the pairs example
 //	grossPerBasket, maxGross basket and portfolio gross (0 = maxGross / baskets)
-func basketSpec(p *runner.Params) (runner.BasketsSpec, error) {
-	spec := runner.BasketsSpec{
-		Baskets: []runner.BasketDef{
+func basketSpec(p *runner.Params) (fstatarb.BasketsSpec, error) {
+	spec := fstatarb.BasketsSpec{
+		Baskets: []fstatarb.BasketDef{
 			{Name: "majors", Symbols: []string{"BTC/USDT:USDT", "ETH/USDT:USDT", "BNB/USDT:USDT"}},
 			{Name: "alt-l1", Symbols: []string{"SOL/USDT:USDT", "AVAX/USDT:USDT", "NEAR/USDT:USDT"}},
 		},
@@ -38,7 +39,7 @@ func basketSpec(p *runner.Params) (runner.BasketsSpec, error) {
 		DriftBand:            p.Float("driftBand", 0.03),
 		GrossPerBasket:       p.Float("grossPerBasket", 0),
 		MaxGross:             p.Float("maxGross", 1),
-		Band: statistics.BandConfig{
+		Band: stat.BandConfig{
 			Entry:   p.Float("entry", 2),
 			Exit:    p.Float("exit", 0.5),
 			Stop:    p.Float("stop", 4),

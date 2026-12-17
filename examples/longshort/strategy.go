@@ -7,8 +7,8 @@ import (
 
 	"github.com/banbox/banbot/config"
 	"github.com/banbox/banbot/orm"
+	"github.com/banbox/banbot/pkg/stats"
 	"github.com/banbox/banbot/strat"
-	"github.com/banbox/banbot/utils"
 )
 
 const ExampleStrategyName = "binance_ls_example"
@@ -42,64 +42,68 @@ func init() {
 
 func ExampleStrategy(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	return &strat.TradeStrat{
-		WarmupNum: 2,
-		OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
-			return []*strat.DataSub{{
-				Source:    SourceName,
-				ExSymbol:  s.Symbol,
-				TimeFrame: DefaultTimeframe,
-				WarmupNum: 2,
-			}}
+		Spec: strat.Spec{
+			WarmupNum: 2,
 		},
-		OnData: func(s *strat.StratJob, fields strat.DataEvent) {
-			state := EnsureStrategyState(s)
-			if fields.DataFields == nil {
-				state.LastError = "data fields are nil"
-				return
-			}
-			if orm.NormalizeSeriesSource(fields.Source) != SourceName {
-				state.IgnoredEvents++
-				return
-			}
-			if fields.TimeFrame != DefaultTimeframe {
-				state.LastError = fmt.Sprintf("unexpected timeframe for source=%s sid=%d tf=%s", fields.Source, fields.Sid, fields.TimeFrame)
-				return
-			}
-			longAccount, err := dataFieldFloat(fields.DataFields, FieldLongAccount)
-			if err != nil {
-				state.LastError = fmt.Sprintf("invalid data field %s for source=%s sid=%d tf=%s: %v", FieldLongAccount, fields.Source, fields.Sid, fields.TimeFrame, err)
-				return
-			}
-			shortAccount, err := dataFieldFloat(fields.DataFields, FieldShortAccount)
-			if err != nil {
-				state.LastError = fmt.Sprintf("invalid data field %s for source=%s sid=%d tf=%s: %v", FieldShortAccount, fields.Source, fields.Sid, fields.TimeFrame, err)
-				return
-			}
-			ratio, err := dataFieldFloat(fields.DataFields, FieldRatio)
-			if err != nil {
-				state.LastError = fmt.Sprintf("invalid data field longShortRatio for source=%s sid=%d tf=%s: %v", fields.Source, fields.Sid, fields.TimeFrame, err)
-				return
-			}
-			state.SeenEvents++
-			state.LastError = ""
-			state.LastSource = fields.Source
-			state.LastTimeFrame = fields.TimeFrame
-			state.LastSid = fields.Sid
-			state.LastLongAccount = longAccount
-			state.LastShortAccount = shortAccount
-			state.LastRatio = ratio
-			state.LatestLongAccount = longAccount
-			state.LatestShortAccount = shortAccount
-			state.LatestRatio = ratio
-			state.WindowLongAccounts = collectSeriesFloat(fields.Series(FieldLongAccount))
-			state.WindowShortAccounts = collectSeriesFloat(fields.Series(FieldShortAccount))
-			state.WindowCount = len(state.WindowLongAccounts)
-			state.WindowWarmups = append(state.WindowWarmups, fields.IsWarmUp)
-			if size := state.WindowCount; len(state.WindowWarmups) > size {
-				state.WindowWarmups = state.WindowWarmups[len(state.WindowWarmups)-size:]
-			}
-			state.LastEventWarmUp = fields.IsWarmUp
-			state.LastJobWarmUp = s.IsWarmUp
+		Handlers: strat.Handlers{
+			OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
+				return []*strat.DataSub{{
+					Source:    SourceName,
+					Ins:       s.Ins,
+					TimeFrame: DefaultTimeframe,
+					WarmupNum: 2,
+				}}
+			},
+			OnData: func(s *strat.StratJob, fields *strat.DataEvent) {
+				state := EnsureStrategyState(s)
+				if fields.DataFields == nil {
+					state.LastError = "data fields are nil"
+					return
+				}
+				if orm.NormalizeSeriesSource(fields.Source) != SourceName {
+					state.IgnoredEvents++
+					return
+				}
+				if fields.TimeFrame != DefaultTimeframe {
+					state.LastError = fmt.Sprintf("unexpected timeframe for source=%s sid=%d tf=%s", fields.Source, fields.Sid, fields.TimeFrame)
+					return
+				}
+				longAccount, err := dataFieldFloat(fields.DataFields, FieldLongAccount)
+				if err != nil {
+					state.LastError = fmt.Sprintf("invalid data field %s for source=%s sid=%d tf=%s: %v", FieldLongAccount, fields.Source, fields.Sid, fields.TimeFrame, err)
+					return
+				}
+				shortAccount, err := dataFieldFloat(fields.DataFields, FieldShortAccount)
+				if err != nil {
+					state.LastError = fmt.Sprintf("invalid data field %s for source=%s sid=%d tf=%s: %v", FieldShortAccount, fields.Source, fields.Sid, fields.TimeFrame, err)
+					return
+				}
+				ratio, err := dataFieldFloat(fields.DataFields, FieldRatio)
+				if err != nil {
+					state.LastError = fmt.Sprintf("invalid data field longShortRatio for source=%s sid=%d tf=%s: %v", fields.Source, fields.Sid, fields.TimeFrame, err)
+					return
+				}
+				state.SeenEvents++
+				state.LastError = ""
+				state.LastSource = fields.Source
+				state.LastTimeFrame = fields.TimeFrame
+				state.LastSid = fields.Sid
+				state.LastLongAccount = longAccount
+				state.LastShortAccount = shortAccount
+				state.LastRatio = ratio
+				state.LatestLongAccount = longAccount
+				state.LatestShortAccount = shortAccount
+				state.LatestRatio = ratio
+				state.WindowLongAccounts = collectSeriesFloat(fields.Series(FieldLongAccount))
+				state.WindowShortAccounts = collectSeriesFloat(fields.Series(FieldShortAccount))
+				state.WindowCount = len(state.WindowLongAccounts)
+				state.WindowWarmups = append(state.WindowWarmups, fields.IsWarmUp)
+				if size := state.WindowCount; len(state.WindowWarmups) > size {
+					state.WindowWarmups = state.WindowWarmups[len(state.WindowWarmups)-size:]
+				}
+				state.LastEventWarmUp = fields.IsWarmUp
+				state.LastJobWarmUp = s.IsWarmUp()
+			},
 		},
 	}
 }
@@ -120,7 +124,7 @@ func dataFieldFloat(fields *strat.DataFields, field string) (float64, error) {
 	if fields == nil || fields.Raw(field) == nil {
 		return 0, fmt.Errorf("field is missing")
 	}
-	value, err := utils.ToFloat64(fields.Raw(field))
+	value, err := stats.ToFloat64(fields.Raw(field))
 	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, fmt.Errorf("field is not numeric")
 	}

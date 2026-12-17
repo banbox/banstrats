@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/banbox/banbot/entry"
-	_ "github.com/banbox/banstrats/adv"
+	"github.com/banbox/banbot/cli"
+	"github.com/banbox/banstrats/adv"
 	_ "github.com/banbox/banstrats/examples/carry"
 	_ "github.com/banbox/banstrats/examples/crosssection"
 	_ "github.com/banbox/banstrats/examples/fundingrate"
@@ -17,5 +17,7 @@ import (
 )
 
 func main() {
-	entry.RunCmd()
+	app := cli.NewApp()
+	adv.Register(app)
+	app.RunCmd()
 }

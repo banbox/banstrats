@@ -1,6 +1,7 @@
 package crosssection
 
 import (
+	datasector "github.com/banbox/banbot/data/sector"
 	"maps"
 	"math"
 	"path/filepath"
@@ -8,21 +9,24 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
+	finputs "github.com/banbox/banbot/factor/inputs"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/runner"
+	fstore "github.com/banbox/banbot/factor/store"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banstrats/examples/internal/yamlcheck"
 )
 
 // loadAdvanced runs one advanced overlay through the real unified loader and the
 // factor draft validation, then compiles its factor plan.
-func loadAdvanced(t *testing.T, file string) (runner.Config, *factor.Plan, []string) {
+func loadAdvanced(t *testing.T, file string) (runner.Config, *fcore.Plan, []string) {
 	t.Helper()
 	spec, err := yamlcheck.Load(t.TempDir(), filepath.Join("advanced", file))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(spec.Config().RunPolicy) != 1 {
+	if len(spec.View().Policies) != 1 {
 		t.Fatalf("%s: expected one run_policy item", file)
 	}
 	c, err := yamlcheck.Draft(spec, 0)
@@ -69,7 +73,7 @@ func sideVariances() ([]int32, [][]float64, map[int32]float64) {
 }
 
 // proposeFirst builds the policy configured by a YAML overlay and proposes the first target.
-func proposeFirst(t *testing.T, c runner.Config) (map[int32]float64, factor.PortfolioProposal) {
+func proposeFirst(t *testing.T, c runner.Config) (map[int32]float64, fportfolio.PortfolioProposal) {
 	t.Helper()
 	pc, err := c.Manifest.Portfolio.PolicyConfig()
 	if err != nil {
@@ -81,7 +85,7 @@ func proposeFirst(t *testing.T, c runner.Config) (map[int32]float64, factor.Port
 	}
 	ctx := exampleContext(7200000, 1)
 	sids, matrix, vol := sideVariances()
-	ctx.Covariance = &factor.CovarianceMatrix{SIDs: sids, Matrix: matrix}
+	ctx.Covariance = &fportfolio.CovarianceMatrix{SIDs: sids, Matrix: matrix}
 	ctx.Volatility = vol
 	ctx.Beta = map[int32]float64{}
 	for _, sid := range sids {
@@ -139,7 +143,7 @@ func assertRiskOrdered(t *testing.T, weights map[int32]float64, longK, shortK in
 
 func TestLiquidTopERC(t *testing.T) {
 	c, plan, columns := loadAdvanced(t, "liquid-top-erc.yml")
-	norm, err := factor.NormalizeRollingUniverseConfig(*c.RollingUniverse)
+	norm, err := finputs.NormalizeRollingUniverseConfig(*c.RollingUniverse)
 	if err != nil || norm.Mode != "rolling_liquid_top" || norm.TopN != 30 || norm.LookbackDays != 30 || norm.MinListingDays != 14 || norm.ReconstituteDays != 30 || len(norm.AlwaysInclude) != 2 {
 		t.Fatalf("rolling universe %+v: %v", norm, err)
 	}
@@ -190,10 +194,10 @@ func TestHRPWithHybridExits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := map[int32]factor.PositionEvidence{}
+	held := map[int32]fportfolio.PositionEvidence{}
 	for sid, w := range weights {
 		if w > 0 {
-			held[sid] = factor.PositionEvidence{Quantity: "1", FirstFillTime: 7200001, EntryPrice: "100"}
+			held[sid] = fportfolio.PositionEvidence{Quantity: "1", FirstFillTime: 7200001, EntryPrice: "100"}
 		}
 	}
 	quiet := exampleContext(2*7200000, 2)
@@ -207,7 +211,7 @@ func TestHRPWithHybridExits(t *testing.T) {
 	crash.Marks[victim] = 85
 	crash.BarClose, crash.BarLow, crash.BarHigh = map[int32]float64{victim: 85}, map[int32]float64{victim: 85}, map[int32]float64{victim: 100}
 	p, err := policy.Propose(crash, first.NextState)
-	if err != nil || p.Target == nil || p.Target.Spec().Mode != factor.Patch {
+	if err != nil || p.Target == nil || p.Target.Spec().Mode != fportfolio.Patch {
 		t.Fatalf("stop loss must emit a Patch target: %v %+v", err, p.Target)
 	}
 	allocations := p.Target.Allocations()
@@ -258,14 +262,14 @@ func TestRegimeGateAndExposureScale(t *testing.T) {
 	// Gate semantics with the default top/bottom-K path: only scores beyond the thresholds are
 	// selected, each passing name gets notional/K and the unfilled slots stay in cash.
 	ctx := exampleContext(7200000, 1)
-	scores := map[int32]factor.Numeric{}
+	scores := map[int32]fcore.Numeric{}
 	for sid := int32(1); sid <= 24; sid++ {
-		scores[sid] = factor.Numeric{Value: 0, Validity: factor.Valid}
+		scores[sid] = fcore.Numeric{Value: 0, Validity: fcore.Valid}
 	}
-	scores[24], scores[23], scores[1] = factor.Numeric{Value: 0.4, Validity: factor.Valid}, factor.Numeric{Value: 0.3, Validity: factor.Valid}, factor.Numeric{Value: -0.4, Validity: factor.Valid}
+	scores[24], scores[23], scores[1] = fcore.Numeric{Value: 0.4, Validity: fcore.Valid}, fcore.Numeric{Value: 0.3, Validity: fcore.Valid}, fcore.Numeric{Value: -0.4, Validity: fcore.Valid}
 	ctx.Frame.Values["score"] = scores
-	target, _, err := factor.TopBottomKGated(ctx.Frame, "score", ctx.Universe, ctx.Spec, portfolio.K, portfolio.LongNotional, portfolio.ShortNotional,
-		factor.ScoreGate{LongMinScore: portfolio.LongMinScore, ShortMaxScore: portfolio.ShortMaxScore, UnfilledSlotPolicy: portfolio.UnfilledSlotPolicy})
+	target, _, err := fportfolio.TopBottomKGated(ctx.Frame, "score", ctx.Universe, ctx.Spec, portfolio.K, portfolio.LongNotional, portfolio.ShortNotional,
+		fportfolio.ScoreGate{LongMinScore: portfolio.LongMinScore, ShortMaxScore: portfolio.ShortMaxScore, UnfilledSlotPolicy: portfolio.UnfilledSlotPolicy})
 	if err != nil || target == nil {
 		t.Fatalf("gated selection failed: %v", err)
 	}
@@ -281,10 +285,10 @@ func TestRegimeGateAndExposureScale(t *testing.T) {
 	}
 	// Nothing passes the gate: the strategy goes flat instead of forcing positions.
 	for sid := range scores {
-		scores[sid] = factor.Numeric{Value: 0, Validity: factor.Valid}
+		scores[sid] = fcore.Numeric{Value: 0, Validity: fcore.Valid}
 	}
-	flat, _, err := factor.TopBottomKGated(ctx.Frame, "score", ctx.Universe, ctx.Spec, portfolio.K, portfolio.LongNotional, portfolio.ShortNotional,
-		factor.ScoreGate{LongMinScore: portfolio.LongMinScore, ShortMaxScore: portfolio.ShortMaxScore, UnfilledSlotPolicy: portfolio.UnfilledSlotPolicy})
+	flat, _, err := fportfolio.TopBottomKGated(ctx.Frame, "score", ctx.Universe, ctx.Spec, portfolio.K, portfolio.LongNotional, portfolio.ShortNotional,
+		fportfolio.ScoreGate{LongMinScore: portfolio.LongMinScore, ShortMaxScore: portfolio.ShortMaxScore, UnfilledSlotPolicy: portfolio.UnfilledSlotPolicy})
 	if err != nil || flat == nil || len(flat.Targets()) != 0 {
 		t.Fatalf("expected an explicit flat target: %v %v", err, flat)
 	}
@@ -306,18 +310,18 @@ func newPanel(symbols ...string) panel {
 	return p
 }
 
-func (p panel) snapshot(t *testing.T, bar int, rows map[int32]map[string]any) *factor.Snapshot {
+func (p panel) snapshot(t *testing.T, bar int, rows map[int32]map[string]any) *fcore.Snapshot {
 	t.Helper()
 	const day = int64(86400000)
 	event := int64(bar+1) * day
-	var records []factor.VersionRecord
-	var required []factor.Requirement
+	var records []fstore.VersionRecord
+	var required []fcore.Requirement
 	for sid, fields := range rows {
-		records = append(records, factor.Record(orm.DataSeries{Source: "kline", Sid: sid, TimeMS: event - day, EndMS: event, TimeFrame: "1d", Closed: true, Values: fields}, 1, event, event, "v1"))
-		required = append(required, factor.Requirement{SID: sid, Source: "kline", TimeFrame: "1d", EventTime: event})
+		records = append(records, fcore.Record(orm.DataSeries{Source: "kline", Sid: sid, TimeMS: event - day, EndMS: event, TimeFrame: "1d", Closed: true, Values: fields}, 1, event, event, "v1"))
+		required = append(required, fcore.Requirement{SID: sid, Source: "kline", TimeFrame: "1d", EventTime: event})
 	}
-	snap, err := factor.Freeze(factor.SnapshotSpec{DecisionTime: event, ReplayTime: event,
-		Universe: factor.Universe{Version: "u1", Investable: p.sids, Reference: p.sids, Tradable: p.sids, Evaluation: p.sids, Static: true},
+	snap, err := fcore.Freeze(fcore.SnapshotSpec{DecisionTime: event, ReplayTime: event,
+		Universe: fcore.Universe{Version: "u1", Investable: p.sids, Reference: p.sids, Tradable: p.sids, Evaluation: p.sids, Static: true},
 		SIDMap:   p.names, Schemas: map[string]string{"kline": "schema-v1"}, SourceVersions: map[string]string{"kline": "v1"}, VisibilityPolicy: "published-and-received"}, records, required)
 	if err != nil {
 		t.Fatal(err)
@@ -325,13 +329,13 @@ func (p panel) snapshot(t *testing.T, bar int, rows map[int32]map[string]any) *f
 	return snap
 }
 
-func (p panel) run(t *testing.T, plan *factor.Plan, bars int) factor.Frame {
+func (p panel) run(t *testing.T, plan *fcore.Plan, bars int) fcore.Frame {
 	t.Helper()
-	session, err := factor.NewSession(plan)
+	session, err := fcore.NewSession(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var frame factor.Frame
+	var frame fcore.Frame
 	for bar := 0; bar < bars; bar++ {
 		rows := map[int32]map[string]any{}
 		for i, sid := range p.sids {
@@ -361,10 +365,10 @@ func TestSectorAndQuantileNeutralization(t *testing.T) {
 	total := 0.0
 	for sid, symbol := range p.names {
 		sector, size := frame.Values["sector_momentum"][sid], frame.Values["size_momentum"][sid]
-		if sector.Validity != factor.Valid || size.Validity != factor.Valid {
+		if sector.Validity != fcore.Valid || size.Validity != fcore.Valid {
 			t.Fatalf("%s: invalid neutralized value %+v %+v", symbol, sector, size)
 		}
-		group := factor.CryptoSector(symbol)
+		group := datasector.Crypto(symbol)
 		groups[group] += sector.Value
 		members[group]++
 		total += size.Value
@@ -392,11 +396,11 @@ func TestOperatorTour(t *testing.T) {
 	if plan.WarmupLength() < 34 {
 		t.Fatalf("multi-stage warmup was not accumulated: %d", plan.WarmupLength())
 	}
-	stages := map[factor.StageKind]bool{}
+	stages := map[fcore.StageKind]bool{}
 	for _, stage := range plan.Stages() {
 		stages[stage.Kind] = true
 	}
-	if !stages[factor.StageCS] || !stages[factor.StageTS] {
+	if !stages[fcore.StageCS] || !stages[fcore.StageTS] {
 		t.Fatalf("expected alternating TS and CS stages, got %v", plan.Stages())
 	}
 	p := newPanel("A/USDT:USDT", "B/USDT:USDT", "C/USDT:USDT", "D/USDT:USDT", "E/USDT:USDT", "F/USDT:USDT")
@@ -405,7 +409,7 @@ func TestOperatorTour(t *testing.T) {
 		sum := 0.0
 		for _, sid := range p.sids {
 			value := frame.Values[column][sid]
-			if value.Validity != factor.Valid {
+			if value.Validity != fcore.Valid {
 				t.Fatalf("%s SID %d: %+v", column, sid, value)
 			}
 			sum += value.Value
@@ -416,7 +420,7 @@ func TestOperatorTour(t *testing.T) {
 		}
 	}
 	// Warmup: before it is filled the score must not be valid.
-	session, err := factor.NewSession(plan)
+	session, err := fcore.NewSession(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +428,7 @@ func TestOperatorTour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if early.Values["smooth_rank"][1].Validity == factor.Valid {
+	if early.Values["smooth_rank"][1].Validity == fcore.Valid {
 		t.Fatal("score emitted during warmup")
 	}
 }

@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	botconfig "github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
 	"github.com/go-viper/mapstructure/v2"
@@ -28,22 +29,22 @@ func decodeExample(t *testing.T, input any, output any) {
 	}
 }
 
-func exampleContext(at int64, sequence uint64) factor.PortfolioContext {
+func exampleContext(at int64, sequence uint64) fportfolio.PortfolioContext {
 	sids := []int32{}
-	scores := map[int32]factor.Numeric{}
+	scores := map[int32]fcore.Numeric{}
 	marks := map[int32]float64{}
 	names := map[int32]string{}
 	for sid := int32(1); sid <= 24; sid++ {
 		sids = append(sids, sid)
-		scores[sid] = factor.Numeric{Value: float64(sid), Validity: factor.Valid}
+		scores[sid] = fcore.Numeric{Value: float64(sid), Validity: fcore.Valid}
 		marks[sid] = 100
 		names[sid] = "ASSET" + string(rune('A'+sid-1))
 	}
-	spec := factor.PortfolioSpec{StrategyID: "example", AccountID: "example", DecisionTime: at, ExecutableAt: at + 1, ExpireAt: at + 999, PlanSequence: sequence,
-		SnapshotID: "synthetic-snapshot", PlanHash: "synthetic-strategy", FactorPlanHash: "synthetic-factor", UniverseVersion: "synthetic-universe", Budget: factor.FrozenBudget{Version: "synthetic-budget", Currency: "USDT", NAV: 1000}, Mode: factor.Full}
-	return factor.PortfolioContext{Spec: spec, GridTime: at, BarMillis: 7200000, ScoreName: "score", SIDMappingVersion: "synthetic-v1", AssetNames: names, Marks: marks,
-		Universe: factor.Universe{Version: spec.UniverseVersion, Investable: sids, Tradable: sids},
-		Frame:    factor.Frame{SnapshotID: spec.SnapshotID, PlanHash: spec.FactorPlanHash, DecisionTime: at, Values: map[string]map[int32]factor.Numeric{"score": scores}}}
+	spec := fportfolio.PortfolioSpec{StrategyID: "example", AccountID: "example", DecisionTime: at, ExecutableAt: at + 1, ExpireAt: at + 999, PlanSequence: sequence,
+		SnapshotID: "synthetic-snapshot", PlanHash: "synthetic-strategy", FactorPlanHash: "synthetic-factor", UniverseVersion: "synthetic-universe", Budget: fportfolio.FrozenBudget{Version: "synthetic-budget", Currency: "USDT", NAV: 1000}, Mode: fportfolio.Full}
+	return fportfolio.PortfolioContext{Spec: spec, GridTime: at, BarMillis: 7200000, ScoreName: "score", SIDMappingVersion: "synthetic-v1", AssetNames: names, Marks: marks,
+		Universe: fcore.Universe{Version: spec.UniverseVersion, Investable: sids, Tradable: sids},
+		Frame:    fcore.Frame{SnapshotID: spec.SnapshotID, PlanHash: spec.FactorPlanHash, DecisionTime: at, Values: map[string]map[int32]fcore.Numeric{"score": scores}}}
 }
 
 func TestLifecycleOverlays(t *testing.T) {
@@ -54,15 +55,15 @@ func TestLifecycleOverlays(t *testing.T) {
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			// The real unified loader checks overlays and whole-policy replacement.
-			spec, loadErr := botconfig.LoadRunSpec(&botconfig.CmdArgs{NoDefault: true, DataDir: t.TempDir(), Configs: botconfig.ArrString{"runtime.yml", path}}, false)
+			spec, loadErr := botconfig.LoadSpec(&botconfig.LoadOptions{NoDefault: true, DataDir: t.TempDir(), Configs: botconfig.ArrString{"runtime.yml", path}, TimeRangeOptional: true}, false)
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			u := spec.Config()
-			if len(u.RunPolicy) != 1 || u.RunPolicy[0].Engine != botconfig.EngineFactor || len(u.RunPolicy[0].RunTimeframes) != 1 || u.RunPolicy[0].RunTimeframes[0] != "2h" {
+			u := spec.View()
+			if len(u.Policies) != 1 || u.Policies[0].Engine != botconfig.EngineFactor || len(u.Policies[0].RunTimeframes) != 1 || u.Policies[0].RunTimeframes[0] != "2h" {
 				t.Fatal("overlay failed to replace the daily strategy")
 			}
-			policy := u.RunPolicy[0]
+			policy := u.Policies[0]
 			c := config(policy.Name, policy.Params)
 			c.Factor.TimeFrame = "2h"
 			decodeExample(t, policy.Factor["portfolio"], &c.Manifest.Portfolio)
@@ -143,7 +144,7 @@ func TestParameterContextVisibilityOwnershipAndValidation(t *testing.T) {
 	a.Candidates["rules"]["min_bars"] = 99
 	c := exampleContext(5000, 1)
 	c.Groups = map[int32]string{2: "liquid"}
-	c.Positions = map[int32]factor.PositionEvidence{25: {Quantity: "1"}}
+	c.Positions = map[int32]fportfolio.PositionEvidence{25: {Quantity: "1"}}
 	if err := resolver(context.Background(), &c); err != nil {
 		t.Fatal(err)
 	}
@@ -185,9 +186,9 @@ func TestParameterContextControlsFillAgeAndQuantityExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := runner.NewPortfolioPolicy(factor.PortfolioPolicyConfig{
-		Policy: "lifecycle-v1", LongNotional: 1, Selection: factor.SelectionConfig{LongK: 1},
-		Transition: factor.TransitionConfig{Mode: "linear-exit", Basis: "quantity", ExitSteps: 4, OnReselect: "finish"},
+	policy, err := runner.NewPortfolioPolicy(fportfolio.PortfolioPolicyConfig{
+		Policy: "lifecycle-v1", LongNotional: 1, Selection: fportfolio.SelectionConfig{LongK: 1},
+		Transition: fportfolio.TransitionConfig{Mode: "linear-exit", Basis: "quantity", ExitSteps: 4, OnReselect: "finish"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -204,8 +205,8 @@ func TestParameterContextControlsFillAgeAndQuantityExit(t *testing.T) {
 	state := initial.NextState
 	// A verified fill is now present; the selected asset drops from rank 1.
 	c = exampleContext(entry+7*7200000, 2)
-	c.Frame.Values["score"][24] = factor.Numeric{Value: -100, Validity: factor.Valid}
-	c.Positions = map[int32]factor.PositionEvidence{24: {Quantity: "8", FirstFillTime: entry, Quantum: "1"}}
+	c.Frame.Values["score"][24] = fcore.Numeric{Value: -100, Validity: fcore.Valid}
+	c.Positions = map[int32]fportfolio.PositionEvidence{24: {Quantity: "8", FirstFillTime: entry, Quantum: "1"}}
 	if err := resolver(context.Background(), &c); err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +217,8 @@ func TestParameterContextControlsFillAgeAndQuantityExit(t *testing.T) {
 	state = protected.NextState
 	for step := 1; step <= 8; step++ {
 		c = exampleContext(entry+int64(7+step)*7200000, uint64(2+step))
-		c.Frame.Values["score"][24] = factor.Numeric{Value: -100, Validity: factor.Valid}
-		c.Positions = map[int32]factor.PositionEvidence{24: {Quantity: strconv.Itoa(9 - step), FirstFillTime: entry, Quantum: "1"}}
+		c.Frame.Values["score"][24] = fcore.Numeric{Value: -100, Validity: fcore.Valid}
+		c.Positions = map[int32]fportfolio.PositionEvidence{24: {Quantity: strconv.Itoa(9 - step), FirstFillTime: entry, Quantum: "1"}}
 		if err := resolver(context.Background(), &c); err != nil {
 			t.Fatal(err)
 		}
@@ -226,24 +227,24 @@ func TestParameterContextControlsFillAgeAndQuantityExit(t *testing.T) {
 			t.Fatalf("exit round %d failed: %v", step, err)
 		}
 		allocation := proposal.Target.Allocations()[24]
-		if allocation.Basis != factor.AbsoluteQuantity || allocation.Value != strconv.Itoa(8-step) {
+		if allocation.Basis != fportfolio.AbsoluteQuantity || allocation.Value != strconv.Itoa(8-step) {
 			t.Fatalf("resolver exit round %d got %+v", step, allocation)
 		}
 		state = proposal.NextState
 	}
 	// Explicit asset configuration has final authority over researched rules.
 	zero := 0
-	overridePolicy, err := runner.NewPortfolioPolicy(factor.PortfolioPolicyConfig{
-		Policy: "lifecycle-v1", LongNotional: 1, Selection: factor.SelectionConfig{LongK: 1},
-		Holding:    factor.HoldingConfig{ByAsset: map[string]factor.HoldingOverride{"ASSETX": {MinBars: &zero}}},
-		Transition: factor.TransitionConfig{Mode: "linear-exit", Basis: "quantity", ExitSteps: 4, ByAsset: map[string]factor.TransitionRule{"ASSETX": {ExitSteps: 2}}},
+	overridePolicy, err := runner.NewPortfolioPolicy(fportfolio.PortfolioPolicyConfig{
+		Policy: "lifecycle-v1", LongNotional: 1, Selection: fportfolio.SelectionConfig{LongK: 1},
+		Holding:    fportfolio.HoldingConfig{ByAsset: map[string]fportfolio.HoldingOverride{"ASSETX": {MinBars: &zero}}},
+		Transition: fportfolio.TransitionConfig{Mode: "linear-exit", Basis: "quantity", ExitSteps: 4, ByAsset: map[string]fportfolio.TransitionRule{"ASSETX": {ExitSteps: 2}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c = exampleContext(entry+7*7200000, 1)
-	c.Frame.Values["score"][24] = factor.Numeric{Value: -100, Validity: factor.Valid}
-	c.Positions = map[int32]factor.PositionEvidence{24: {Quantity: "8", FirstFillTime: entry, Quantum: "1"}}
+	c.Frame.Values["score"][24] = fcore.Numeric{Value: -100, Validity: fcore.Valid}
+	c.Positions = map[int32]fportfolio.PositionEvidence{24: {Quantity: "8", FirstFillTime: entry, Quantum: "1"}}
 	if err := resolver(context.Background(), &c); err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
 	"github.com/banbox/banstrats/examples/crosssection"
@@ -43,26 +44,28 @@ func run(writer io.Writer) error {
 		return err
 	}
 	// Attach this callback to the Config you pass to runner.Run/RunMany.
-	config := runner.Config{PolicyContext: resolver}
-	spec := factor.PortfolioSpec{
+	config := runner.Config{
+		DecisionConfig: runner.DecisionConfig{PolicyContext: resolver},
+	}
+	spec := fportfolio.PortfolioSpec{
 		StrategyID: "synthetic-policy", AccountID: "synthetic-account", PlanSequence: 1,
 		DecisionTime: 7000, ExecutableAt: 7001, ExpireAt: 8000,
 		SnapshotID: "synthetic-snapshot", PlanHash: "synthetic-strategy-plan", FactorPlanHash: "synthetic-factor-plan",
-		UniverseVersion: "synthetic-universe", Budget: factor.FrozenBudget{Version: "synthetic-budget", Currency: "USDT", NAV: 1000}, Mode: factor.Full,
+		UniverseVersion: "synthetic-universe", Budget: fportfolio.FrozenBudget{Version: "synthetic-budget", Currency: "USDT", NAV: 1000}, Mode: fportfolio.Full,
 	}
-	c := factor.PortfolioContext{
+	c := fportfolio.PortfolioContext{
 		Spec: spec, GridTime: spec.DecisionTime, BarMillis: 7200000, ScoreName: "score",
-		Universe: factor.Universe{Version: spec.UniverseVersion, Investable: []int32{1, 2}, Tradable: []int32{1, 2}},
-		Frame:    factor.Frame{SnapshotID: spec.SnapshotID, PlanHash: spec.FactorPlanHash, DecisionTime: spec.DecisionTime, Values: map[string]map[int32]factor.Numeric{"score": {1: {Value: 2, Validity: factor.Valid}, 2: {Value: 1, Validity: factor.Valid}}}},
+		Universe: fcore.Universe{Version: spec.UniverseVersion, Investable: []int32{1, 2}, Tradable: []int32{1, 2}},
+		Frame:    fcore.Frame{SnapshotID: spec.SnapshotID, PlanHash: spec.FactorPlanHash, DecisionTime: spec.DecisionTime, Values: map[string]map[int32]fcore.Numeric{"score": {1: {Value: 2, Validity: fcore.Valid}, 2: {Value: 1, Validity: fcore.Valid}}}},
 		Groups:   map[int32]string{1: "liquid", 2: "liquid"}, Marks: map[int32]float64{1: 100, 2: 100},
 		AssetNames: map[int32]string{1: "SYNTHETIC-A", 2: "SYNTHETIC-B"}, SIDMappingVersion: "synthetic-sids-v1",
 	}
 	if err := config.PolicyContext(context.Background(), &c); err != nil {
 		return err
 	}
-	policy, err := runner.NewPortfolioPolicy(factor.PortfolioPolicyConfig{
-		Policy: "lifecycle-v1", LongNotional: 1, Selection: factor.SelectionConfig{LongK: 1},
-		Transition: factor.TransitionConfig{Mode: "linear-exit", Basis: "quantity", ExitSteps: 4},
+	policy, err := runner.NewPortfolioPolicy(fportfolio.PortfolioPolicyConfig{
+		Policy: "lifecycle-v1", LongNotional: 1, Selection: fportfolio.SelectionConfig{LongK: 1},
+		Transition: fportfolio.TransitionConfig{Mode: "linear-exit", Basis: "quantity", ExitSteps: 4},
 	})
 	if err != nil {
 		return err
@@ -77,9 +80,9 @@ func run(writer io.Writer) error {
 		Synthetic       bool
 		ArtifactID      string
 		Recommendation  string
-		HoldingRules    map[int32]factor.HoldingRule
-		TransitionRules map[int32]factor.TransitionRule
-		Target          *factor.PortfolioTarget
+		HoldingRules    map[int32]fportfolio.HoldingRule
+		TransitionRules map[int32]fportfolio.TransitionRule
+		Target          *fportfolio.PortfolioTarget
 	}{true, artifact.ID, artifact.Global.Candidate, c.HoldingRules, c.TransitionRules, proposal.Target})
 }
 

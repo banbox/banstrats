@@ -2,7 +2,7 @@
 
 截面策略在同一时点比较多个资产的因子得分，选择得分较高的资产做多、较低的资产做空。本目录提供动量、反转、低波、趋势和多因子组合等示例，主要使用加密资产的价格与成交量数据。
 
-本目录已适配 Banbot v0.6.0-beta.6，使用 Go 1.26.0+。生命周期配置与参数解析扩展见 [新增示例指南](lifecycle/README.md)。
+本目录已适配 Banbot v1.0.x（因子引擎按 `factor/core`、`factor/portfolio`、`factor/research`、`factor/runner` 分包），使用 Go 1.26.0+。生命周期配置与参数解析扩展见 [新增示例指南](lifecycle/README.md)。
 
 你可以用两种方式定义因子，两者都使用 `engine: factor`，并支持因子研究、回测和交易：
 
@@ -25,7 +25,7 @@ go build -o bot .
 
 以下命令使用 `./bot`；Windows 下可构建为 `bot.exe`，再使用 `./bot.exe`。
 
-准备自己的基础配置，例如 `your-runtime.yml`，其中包含数据库、交易市场、静态交易对池和回测时间范围 `time_range`。本目录的两个 YAML 都是策略覆盖文件，需要与基础配置一起使用。
+准备自己的基础配置，例如 `your-runtime.yml`，其中包含数据库、交易市场 `markets`、计价币 `base_currency`、静态交易对池和回测时间范围（`time_start`/`time_end` 或 `timerange`）。本目录的两个 YAML 都是策略覆盖文件，需要与基础配置一起使用。
 
 运行已注册的 Go 多因子策略：
 
@@ -65,7 +65,7 @@ params:
 
 ### 新增自己的 Go 因子
 
-在 [strategies.go](strategies.go) 中，用 `factor.Field` 读取字段，用 `factor.Return`、`factor.EMA`、`factor.StdDev` 等算子构建公式，再用 `factor.ZScore` 做截面标准化。`factor.New().Add(...)` 添加输出因子，`Compile()` 编译为执行计划。
+在 [strategies.go](strategies.go) 中，用 `fcore.Field` 读取字段，用 `fcore.Return`、`fcore.EMA`、`fcore.StdDev` 等算子构建公式，再用 `fcore.ZScore` 做截面标准化（`fcore` 即 `github.com/banbox/banbot/factor/core`）。`fcore.New().Add(...)` 添加输出因子，`Compile()` 编译为执行计划。
 
 扩展本目录的策略时，在 `names` 中加入名称，在 `definitions` 中定义默认参数和因子组合权重，再在 `build` 中添加公式。包初始化时会通过 `runner.RegisterDefinition` 注册；项目主程序已经导入本包，重新构建后即可在 YAML 中使用新名称。现有实现可作为完整示例。
 

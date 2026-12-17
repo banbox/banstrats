@@ -15,13 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/banbox/banbot/cli"
 	"github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/entry"
-	"github.com/banbox/banbot/factor"
 	"github.com/banbox/banbot/factor/backtest"
+	fcore "github.com/banbox/banbot/factor/core"
 	"github.com/banbox/banbot/factor/expr"
+	finput "github.com/banbox/banbot/factor/input"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
+	fstore "github.com/banbox/banbot/factor/store"
 	"github.com/banbox/banbot/orm"
 	"gopkg.in/yaml.v3"
 )
@@ -46,7 +49,7 @@ type budgetOutput struct {
 func fixturePrice(sid int32, index int) float64 {
 	return 100 + float64(sid)*10 + float64(index)*float64(sid)*.1
 }
-func (o *budgetOutput) TargetAccepted(p *factor.TargetPortfolio, state backtest.State, at int64) error {
+func (o *budgetOutput) TargetAccepted(p *fportfolio.TargetPortfolio, state backtest.State, at int64) error {
 	if o.checked > 0 {
 		priorDay := int((p.Spec().DecisionTime-o.start)/day) - 1
 		expected := o.prior.Cash
@@ -66,7 +69,7 @@ func (o *budgetOutput) TargetAccepted(p *factor.TargetPortfolio, state backtest.
 }
 func TestNativeRunnerUsesCloseBudgetThenNextOpen(t *testing.T) {
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
-	store, err := factor.NewVersionStore(3000)
+	store, err := fstore.NewVersionStore(3000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +82,7 @@ func TestNativeRunnerUsesCloseBudgetThenNextOpen(t *testing.T) {
 			at := start + int64(i)*day
 			open := fixturePrice(sid, i)
 			close := open * (1 + .001*float64(sid))
-			row := factor.VersionRecord{Series: orm.DataSeries{Source: "kline", Sid: sid, TimeMS: at, EndMS: at + day, TimeFrame: "1d", Closed: true, Values: map[string]any{"close": close, "open": open, "high": close, "low": open, "volume": 100.0}}, EventTime: at + day, AvailableAt: at + day, IngestedAt: at + day, Revision: 1, SourceVersion: "v1"}
+			row := fstore.VersionRecord{Series: orm.DataSeries{Source: "kline", Sid: sid, TimeMS: at, EndMS: at + day, TimeFrame: "1d", Closed: true, Values: map[string]any{"close": close, "open": open, "high": close, "low": open, "volume": 100.0}}, EventTime: at + day, AvailableAt: at + day, IngestedAt: at + day, Revision: 1, SourceVersion: "v1"}
 			if err = store.Put(row); err != nil {
 				t.Fatal(err)
 			}
@@ -92,10 +95,17 @@ func TestNativeRunnerUsesCloseBudgetThenNextOpen(t *testing.T) {
 		}
 	}
 	path := filepath.Join(t.TempDir(), "fixture.gob")
-	if _, err = store.Export(path); err != nil {
+	digest, err := store.Export(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := runner.Config{Definition: "CSMomentum", Mode: runner.Weights, StrategyID: "test", AccountID: "test", InitialNAV: 10000, MaxRecords: 3000, MaxPending: 8, DecisionInterval: day, LatencyMS: 1, ExpiryMS: day - 1, Chunks: []runner.Chunk{{Path: path, From: start + day, To: start + 50*day - 1}}, Prices: runner.PriceStream{Source: "daily-prices", TimeFrame: "1d", Field: "price"}, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}, Snapshot: factor.SnapshotSpec{Universe: factor.Universe{Version: "test-v1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Tracked: sids, Static: true}, SIDMap: sidMap, Schemas: map[string]string{"kline": "v1", "daily-prices": "v1"}, SourceVersions: map[string]string{"kline": "v1", "daily-prices": "ideal-next-open-terminal-close-v1"}, AdjustmentVersion: "raw", VisibilityPolicy: "available-at"}, Manifest: research.ManifestSpec{Currency: "USDT", CodeRevision: "test", Portfolio: research.PortfolioDefinition{K: 3, LongNotional: .5, ShortNotional: .5, Mode: factor.Full}, Costs: research.CostSpec{FeeRate: .0005, SlippageRate: .0005, FundingPolicy: "explicit-zero"}}}
+	cfg := runner.Config{
+		Mode:           runner.Weights,
+		DecisionConfig: runner.DecisionConfig{Definition: "CSMomentum", DecisionInterval: day, LatencyMS: 1, ExpiryMS: day - 1, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}},
+		AccountConfig:  runner.AccountConfig{StrategyID: "test", AccountID: "test", InitialNAV: 10000},
+		OutputConfig:   runner.OutputConfig{MaxRecords: 3000, MaxPending: 8, Manifest: research.ManifestSpec{Currency: "USDT", CodeRevision: "test", Portfolio: research.PortfolioDefinition{K: 3, LongNotional: .5, ShortNotional: .5, Mode: fportfolio.Full}, Costs: research.CostSpec{FeeRate: .0005, SlippageRate: .0005, FundingPolicy: "explicit-zero"}}},
+		InputConfig:    runner.InputConfig{HistoricalInput: archiveInput{digest: digest, chunks: []finput.Chunk{{Path: path, From: start + day, To: start + 50*day - 1}}}, Prices: runner.PriceStream{Source: "daily-prices", TimeFrame: "1d", Field: "price"}, Snapshot: fcore.SnapshotSpec{Universe: fcore.Universe{Version: "test-v1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Tracked: sids, Static: true}, SIDMap: sidMap, Schemas: map[string]string{"kline": "v1", "daily-prices": "v1"}, SourceVersions: map[string]string{"kline": "v1", "daily-prices": "ideal-next-open-terminal-close-v1"}, AdjustmentVersion: "raw", VisibilityPolicy: "available-at"}},
+	}
 	raw, err := os.ReadFile("../expressions.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -134,11 +144,13 @@ func TestNativeRunnerUsesCloseBudgetThenNextOpen(t *testing.T) {
 			}
 			// Exercise the exported YAML through the same root command as users.
 			dataDir := t.TempDir()
-			configPath := filepath.Join(dataDir, "strategy.yml")
+			// The host confines archives to the data directory and the configuration
+			// file's directory, so the generated YAML sits beside the fixture archive.
+			configPath := filepath.Join(filepath.Dir(path), name+".yml")
 			if err := writeConfig(configPath, c); err != nil {
 				t.Fatal(err)
 			}
-			command := entry.NewRootCommand()
+			command := cli.NewRootCommand()
 			var output bytes.Buffer
 			command.SetOut(&output)
 			command.SetErr(&output)
@@ -256,12 +268,11 @@ func TestDailySamplingAndTerminalSharpe(t *testing.T) {
 func TestGeneratedConfigUsesCanonicalYAML(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yml")
 	c := runner.Config{
-		Definition: "CSMomentum", StrategyID: "CSMomentum", AccountID: "weights-usdt", Mode: runner.Weights,
-		DecisionInterval: day, LatencyMS: 1, ExpiryMS: day - 1, MaxPending: 8, MaxRecords: 1000, InitialNAV: 10000,
-		Factor:   research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"},
-		Prices:   runner.PriceStream{Source: "daily-prices", TimeFrame: "1d", Field: "price"},
-		Snapshot: factor.SnapshotSpec{Universe: factor.Universe{Version: "test", Static: true}, AdjustmentVersion: "raw", VisibilityPolicy: "available-at"},
-		Manifest: research.ManifestSpec{Currency: "USDT", CodeRevision: "test", Costs: research.CostSpec{FundingPolicy: "explicit-zero"}, Portfolio: research.PortfolioDefinition{K: 3, LongNotional: .5, ShortNotional: .5, Mode: factor.Full}},
+		Mode:           runner.Weights,
+		DecisionConfig: runner.DecisionConfig{Definition: "CSMomentum", DecisionInterval: day, LatencyMS: 1, ExpiryMS: day - 1, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}},
+		AccountConfig:  runner.AccountConfig{StrategyID: "CSMomentum", AccountID: "weights-usdt", InitialNAV: 10000},
+		OutputConfig:   runner.OutputConfig{MaxPending: 8, MaxRecords: 1000, Manifest: research.ManifestSpec{Currency: "USDT", CodeRevision: "test", Costs: research.CostSpec{FundingPolicy: "explicit-zero"}, Portfolio: research.PortfolioDefinition{K: 3, LongNotional: .5, ShortNotional: .5, Mode: fportfolio.Full}}},
+		InputConfig:    runner.InputConfig{Prices: runner.PriceStream{Source: "daily-prices", TimeFrame: "1d", Field: "price"}, Snapshot: fcore.SnapshotSpec{Universe: fcore.Universe{Version: "test", Static: true}, AdjustmentVersion: "raw", VisibilityPolicy: "available-at"}},
 	}
 	if err := writeConfig(path, c); err != nil {
 		t.Fatal(err)
@@ -270,7 +281,7 @@ func TestGeneratedConfigUsesCanonicalYAML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, parseErr := config.ParseUnifiedYAML(raw, path); parseErr != nil {
+	if _, parseErr := config.ParseSpec(raw, path, config.EnvDisabled()); parseErr != nil {
 		t.Fatalf("generated config rejected: %v", parseErr)
 	}
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) || bytes.Contains(raw, []byte("config_version")) || !bytes.Contains(raw, []byte("run_timeframes:")) {

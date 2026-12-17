@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
 )
@@ -55,7 +55,7 @@ func Names() []string { return slices.Clone(names) }
 
 func init() {
 	for _, name := range names {
-		if err := runner.RegisterDefinition(name, func(c runner.Config) (*factor.Plan, research.ComboSpec, error) {
+		if err := runner.RegisterDefinition(name, func(c runner.Config) (*fcore.Plan, research.ComboSpec, error) {
 			return build(name, c)
 		}); err != nil {
 			panic(err)
@@ -96,33 +96,33 @@ func settings(name string, c runner.Config) (map[string]float64, research.ComboS
 	return params, combo, nil
 }
 
-func build(name string, c runner.Config) (*factor.Plan, research.ComboSpec, error) {
+func build(name string, c runner.Config) (*fcore.Plan, research.ComboSpec, error) {
 	params, combo, err := settings(name, c)
 	if err != nil {
 		return nil, research.ComboSpec{}, err
 	}
-	price := factor.Positive(factor.Field(c.Factor.Source, c.Factor.Field, c.Factor.TimeFrame))
-	momentum := func() *factor.Node {
+	price := fcore.Positive(fcore.Field(c.Factor.Source, c.Factor.Field, c.Factor.TimeFrame))
+	momentum := func() *fcore.Node {
 		input := price
 		if params["skip"] > 0 {
-			input = factor.Lag(input, int(params["skip"]))
+			input = fcore.Lag(input, int(params["skip"]))
 		}
-		return factor.Return(input, int(params["momentum_window"]))
+		return fcore.Return(input, int(params["momentum_window"]))
 	}
-	reversal := func() *factor.Node {
-		return factor.Neg(factor.Return(price, int(params["reversal_window"])))
+	reversal := func() *fcore.Node {
+		return fcore.Neg(fcore.Return(price, int(params["reversal_window"])))
 	}
-	lowvol := func() *factor.Node {
-		return factor.Neg(factor.StdDev(factor.Return(price, 1), int(params["volatility_window"]), 0))
+	lowvol := func() *fcore.Node {
+		return fcore.Neg(fcore.StdDev(fcore.Return(price, 1), int(params["volatility_window"]), 0))
 	}
-	liquidity := func() *factor.Node {
-		volume := factor.Positive(factor.Field(c.Factor.Source, "volume", c.Factor.TimeFrame))
+	liquidity := func() *fcore.Node {
+		volume := fcore.Positive(fcore.Field(c.Factor.Source, "volume", c.Factor.TimeFrame))
 		// log(price*volume) is evaluated as log(price)+log(volume) to avoid overflow.
-		return factor.Add(factor.Log(price), factor.Log(volume))
+		return fcore.Add(fcore.Log(price), fcore.Log(volume))
 	}
-	b := factor.New()
-	add := func(column string, node *factor.Node) {
-		b.Add(column, factor.ZScore(node))
+	b := fcore.New()
+	add := func(column string, node *fcore.Node) {
+		b.Add(column, fcore.ZScore(node))
 	}
 	switch name {
 	case "CSMomentum":
@@ -132,18 +132,18 @@ func build(name string, c runner.Config) (*factor.Plan, research.ComboSpec, erro
 	case "CSLowVol":
 		add("low_volatility", lowvol())
 	case "CSTrend":
-		trend := factor.Sub(factor.Div(price, factor.EMA(price, int(params["trend_window"]))), factor.Constant(1, c.Factor.TimeFrame))
+		trend := fcore.Sub(fcore.Div(price, fcore.EMA(price, int(params["trend_window"]))), fcore.Constant(1, c.Factor.TimeFrame))
 		add("trend", trend)
 	case "CSVolumeMomentum":
 		add("momentum", momentum())
 		add("liquidity", liquidity())
 	case "CSLiquidityNeutralMomentum":
 		liquid := liquidity()
-		residual := factor.Residual(momentum(), liquid)
+		residual := fcore.Residual(momentum(), liquid)
 		// The builtin regression uses complete pairs and marks an invalid X as
 		// Missing. Preserve the original liquidity validity in the public column.
-		guarded := factor.Custom("banstrats/liquidity-residual-validity-v1", []*factor.Node{liquid, residual}, func(values []factor.Numeric) factor.Numeric {
-			if values[0].Validity != factor.Valid {
+		guarded := fcore.Custom("banstrats/liquidity-residual-validity-v1", []*fcore.Node{liquid, residual}, func(values []fcore.Numeric) fcore.Numeric {
+			if values[0].Validity != fcore.Valid {
 				return values[0]
 			}
 			return values[1]

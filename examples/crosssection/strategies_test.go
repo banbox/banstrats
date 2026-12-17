@@ -5,48 +5,52 @@ import (
 	"math"
 	"testing"
 
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
+	fstore "github.com/banbox/banbot/factor/store"
 	"github.com/banbox/banbot/orm"
 )
 
 func config(name string, params map[string]float64) runner.Config {
-	return runner.Config{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}, Manifest: research.ManifestSpec{Parameters: params}}
+	return runner.Config{
+		DecisionConfig: runner.DecisionConfig{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}},
+		OutputConfig:   runner.OutputConfig{Manifest: research.ManifestSpec{Parameters: params}},
+	}
 }
 
-func snapshot(t *testing.T, bar int, values map[int32]map[string]any) *factor.Snapshot {
+func snapshot(t *testing.T, bar int, values map[int32]map[string]any) *fcore.Snapshot {
 	t.Helper()
 	event := int64(bar+1) * 86400000
 	var sids []int32
-	var rows []factor.VersionRecord
-	var required []factor.Requirement
+	var rows []fstore.VersionRecord
+	var required []fcore.Requirement
 	sidMap := map[int32]string{}
 	for sid, fields := range values {
 		sids = append(sids, sid)
 		sidMap[sid] = fmt.Sprintf("ASSET%d", sid)
-		rows = append(rows, factor.Record(orm.DataSeries{Source: "kline", Sid: sid, TimeMS: event - 86400000, EndMS: event, TimeFrame: "1d", Closed: true, Values: fields}, 1, event, event, "v1"))
-		required = append(required, factor.Requirement{SID: sid, Source: "kline", TimeFrame: "1d", EventTime: event})
+		rows = append(rows, fcore.Record(orm.DataSeries{Source: "kline", Sid: sid, TimeMS: event - 86400000, EndMS: event, TimeFrame: "1d", Closed: true, Values: fields}, 1, event, event, "v1"))
+		required = append(required, fcore.Requirement{SID: sid, Source: "kline", TimeFrame: "1d", EventTime: event})
 	}
-	snap, err := factor.Freeze(factor.SnapshotSpec{DecisionTime: event, ReplayTime: event, Universe: factor.Universe{Version: "u1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Static: true}, SIDMap: sidMap, Schemas: map[string]string{"kline": "schema-v1"}, SourceVersions: map[string]string{"kline": "v1"}, VisibilityPolicy: "published-and-received"}, rows, required)
+	snap, err := fcore.Freeze(fcore.SnapshotSpec{DecisionTime: event, ReplayTime: event, Universe: fcore.Universe{Version: "u1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Static: true}, SIDMap: sidMap, Schemas: map[string]string{"kline": "schema-v1"}, SourceVersions: map[string]string{"kline": "v1"}, VisibilityPolicy: "published-and-received"}, rows, required)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return snap
 }
 
-func evaluate(t *testing.T, name string, params map[string]float64, bars int, data func(int) map[int32]map[string]any) (factor.Frame, map[int32]factor.Numeric) {
+func evaluate(t *testing.T, name string, params map[string]float64, bars int, data func(int) map[int32]map[string]any) (fcore.Frame, map[int32]fcore.Numeric) {
 	t.Helper()
 	plan, combo, err := runner.CompileDefinition(config(name, params))
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := factor.NewSession(plan)
+	session, err := fcore.NewSession(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var frame factor.Frame
-	var snap *factor.Snapshot
+	var frame fcore.Frame
+	var snap *fcore.Snapshot
 	for i := 0; i < bars; i++ {
 		snap = snapshot(t, i, data(i))
 		frame, err = session.Evaluate(snap)
@@ -59,7 +63,7 @@ func evaluate(t *testing.T, name string, params map[string]float64, bars int, da
 				t.Fatal(err)
 			}
 			for _, score := range scores {
-				if score.Validity == factor.Valid {
+				if score.Validity == fcore.Valid {
 					t.Fatalf("%s emitted score during warmup at %d", name, i)
 				}
 			}
@@ -157,7 +161,7 @@ func TestSessionClassicDirectionsAndStandardization(t *testing.T) {
 	}
 	for _, name := range []string{"CSMomentum", "CSReversal", "CSTrend", "CSVolumeMomentum", "CSMultiFactor"} {
 		frame, scores := evaluate(t, name, nil, 70, data)
-		if scores[1].Validity != factor.Valid || scores[3].Validity != factor.Valid {
+		if scores[1].Validity != fcore.Valid || scores[3].Validity != fcore.Valid {
 			t.Fatal("invalid mature scores")
 		}
 		if name == "CSReversal" {
@@ -204,7 +208,7 @@ func TestResidualNeutralizesLiquidity(t *testing.T) {
 	_, ordinary := evaluate(t, "CSMomentum", params, 4, data)
 	sum, exposure, different := 0.0, 0.0, false
 	for sid, n := range neutral {
-		if n.Validity != factor.Valid {
+		if n.Validity != fcore.Valid {
 			t.Fatal("invalid neutral score")
 		}
 		sum += n.Value
@@ -223,8 +227,8 @@ func TestInvalidObservationsRemainInvalid(t *testing.T) {
 		for _, tc := range []struct {
 			value   any
 			missing bool
-			want    factor.Validity
-		}{{nil, false, factor.Null}, {nil, true, factor.Missing}, {"bad", false, factor.NotNumeric}, {0.0, false, factor.NonFinite}, {-1.0, false, factor.NonFinite}, {math.Inf(1), false, factor.NonFinite}} {
+			want    fcore.Validity
+		}{{nil, false, fcore.Null}, {nil, true, fcore.Missing}, {"bad", false, fcore.NotNumeric}, {0.0, false, fcore.NonFinite}, {-1.0, false, fcore.NonFinite}, {math.Inf(1), false, fcore.NonFinite}} {
 			_, scores := evaluate(t, name, map[string]float64{"momentum_window": 2, "skip": 0}, 5, func(i int) map[int32]map[string]any {
 				rows := map[int32]map[string]any{}
 				for sid := int32(1); sid <= 4; sid++ {
@@ -245,7 +249,7 @@ func TestInvalidObservationsRemainInvalid(t *testing.T) {
 	_, scores := evaluate(t, "CSMomentum", map[string]float64{"momentum_window": 2, "skip": 0}, 4, func(i int) map[int32]map[string]any {
 		return map[int32]map[string]any{1: {"close": 100 + float64(i)}, 2: {"close": nil}, 3: {}}
 	})
-	if scores[2].Validity != factor.Null || scores[3].Validity != factor.Missing {
+	if scores[2].Validity != fcore.Null || scores[3].Validity != fcore.Missing {
 		t.Fatal("price NULL/missing lost")
 	}
 }

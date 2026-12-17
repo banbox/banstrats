@@ -3,9 +3,7 @@ package rpc_ai
 import (
 	"context"
 	"fmt"
-	"github.com/banbox/banbot/biz"
-	"github.com/banbox/banbot/btime"
-	"github.com/banbox/banbot/core"
+	"github.com/banbox/banbot/data/feaserver"
 	"github.com/banbox/banexg/log"
 	"go.uber.org/zap"
 	"gonum.org/v1/gonum/mat"
@@ -15,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDataClient(t *testing.T) {
@@ -29,13 +28,13 @@ func TestDataClient(t *testing.T) {
 		return
 	}
 	defer conn.Close()
-	c := biz.NewFeaFeederClient(conn)
+	c := feaserver.NewFeaFeederClient(conn)
 	ctx := context.Background()
-	startMS, _ := btime.ParseTimeMS("20241221")
-	endMS, _ := btime.ParseTimeMS("20250102")
+	startMS, _ := parseDayMS("20241221")
+	endMS, _ := parseDayMS("20250102")
 	task := "aifea"
 	codes := []string{"BTC/USDT:USDT", "XRP/USDT:USDT"}
-	res, err := c.SubFeatures(ctx, &biz.SubReq{
+	res, err := c.SubFeatures(ctx, &feaserver.SubReq{
 		Exchange: "binance",
 		Market:   "linear",
 		Codes:    codes,
@@ -62,7 +61,7 @@ func TestDataClient(t *testing.T) {
 			break
 		}
 		infoData := fea.Mats["info"].Data
-		dateStr := btime.ToDateStr(int64(infoData[0]*1000), core.DefaultDateFmt)
+		dateStr := time.UnixMilli(int64(infoData[0] * 1000)).UTC().Format("2006-01-02 15:04:05")
 		fmt.Printf("\nbar: %v, close: %v", dateStr, infoData[4])
 		for key, item := range fea.Mats {
 			fmt.Printf("\n  %v shape: %v", key, item.Shape)
@@ -114,4 +113,12 @@ func sampleArr(arr []float64) *ColSta {
 		sum /= float64(valid)
 	}
 	return &ColSta{Nan: nanNum, Min: minVal, Max: maxVal, Mean: sum}
+}
+
+func parseDayMS(day string) (int64, error) {
+	t, err := time.ParseInLocation("20060102", day, time.UTC)
+	if err != nil {
+		return 0, err
+	}
+	return t.UnixMilli(), nil
 }

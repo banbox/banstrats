@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
 	"github.com/banbox/banbot/factor/expr"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
@@ -19,7 +19,7 @@ func ExpressionNames() []string { return slices.Clone(expressionNames) }
 
 func init() {
 	for _, name := range expressionNames {
-		if err := runner.RegisterDefinition(name, func(c runner.Config) (*factor.Plan, research.ComboSpec, error) {
+		if err := runner.RegisterDefinition(name, func(c runner.Config) (*fcore.Plan, research.ComboSpec, error) {
 			return exprBuild(name, c)
 		}); err != nil {
 			panic(err)
@@ -27,7 +27,7 @@ func init() {
 	}
 }
 
-func exprBuild(name string, c runner.Config) (*factor.Plan, research.ComboSpec, error) {
+func exprBuild(name string, c runner.Config) (*fcore.Plan, research.ComboSpec, error) {
 	name = strings.TrimSuffix(name, "Expr")
 	if !slices.Contains(expressionNames, name+"Expr") {
 		return nil, research.ComboSpec{}, fmt.Errorf("crosssection: unknown expression definition %q", name)

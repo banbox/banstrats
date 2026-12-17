@@ -24,10 +24,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/banbox/banbot/factor"
 	"github.com/banbox/banbot/factor/backtest"
+	fcore "github.com/banbox/banbot/factor/core"
+	finput "github.com/banbox/banbot/factor/input"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
+	fstore "github.com/banbox/banbot/factor/store"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banstrats/examples/crosssection"
 	"gopkg.in/yaml.v3"
@@ -82,7 +85,7 @@ func run(out string) error {
 	}
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	store, err := factor.NewVersionStore(40000)
+	store, err := fstore.NewVersionStore(40000)
 	if err != nil {
 		return err
 	}
@@ -117,7 +120,7 @@ func run(out string) error {
 				return fmt.Errorf("%s noncontinuous daily history", symbol)
 			}
 			series := orm.DataSeries{Source: "kline", Sid: sid, TimeMS: c.At, EndMS: c.At + day, TimeFrame: "1d", Closed: true, Values: map[string]any{"open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume, "quote_volume": c.QuoteVolume}}
-			if err = store.Put(factor.VersionRecord{Series: series, EventTime: c.At + day, AvailableAt: c.At + day, IngestedAt: c.At + day, Revision: 1, SourceVersion: "binance-vision-daily-v1"}); err != nil {
+			if err = store.Put(fstore.VersionRecord{Series: series, EventTime: c.At + day, AvailableAt: c.At + day, IngestedAt: c.At + day, Revision: 1, SourceVersion: "binance-vision-daily-v1"}); err != nil {
 				return err
 			}
 			if err = putPrice(store, sid, c.At+1000, c.Open); err != nil {
@@ -145,7 +148,13 @@ func run(out string) error {
 		if err = os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
-		cfg := runner.Config{Definition: name, Mode: runner.Weights, StrategyID: name, AccountID: "weights-usdt", InitialNAV: 10000, MaxRecords: 40000, MaxPending: 8, DecisionInterval: day, LatencyMS: 1, ExpiryMS: day - 1, Chunks: []runner.Chunk{{Path: archive, From: from.UnixMilli() + day, To: to.UnixMilli() - 1}}, Prices: runner.PriceStream{Source: "daily-prices", TimeFrame: "1d", Field: "price"}, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}, Snapshot: factor.SnapshotSpec{Universe: factor.Universe{Version: "static-12-usdt-v1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Tracked: sids, Static: true}, SIDMap: sidMap, Schemas: map[string]string{"kline": "ohlcv-quote-volume-v1", "daily-prices": "price-v1-terminal-close"}, SourceVersions: map[string]string{"kline": "binance-vision-daily-v1", "daily-prices": "ideal-next-open-terminal-close-v1"}, AdjustmentVersion: "raw", VisibilityPolicy: "available-at"}, Manifest: research.ManifestSpec{Currency: "USDT", CodeRevision: revision, Parameters: map[string]float64{}, Portfolio: research.PortfolioDefinition{K: 3, LongNotional: .5, ShortNotional: .5, Mode: factor.Full}, Costs: research.CostSpec{FeeRate: .0005, SlippageRate: .0005, FundingPolicy: "explicit-zero"}}, ArtifactPath: filepath.Join(dir, "run.json")}
+		cfg := runner.Config{
+			Mode:           runner.Weights,
+			DecisionConfig: runner.DecisionConfig{Definition: name, DecisionInterval: day, LatencyMS: 1, ExpiryMS: day - 1, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}},
+			AccountConfig:  runner.AccountConfig{StrategyID: name, AccountID: "weights-usdt", InitialNAV: 10000},
+			OutputConfig:   runner.OutputConfig{MaxRecords: 40000, MaxPending: 8, Manifest: research.ManifestSpec{Currency: "USDT", CodeRevision: revision, Parameters: map[string]float64{}, Portfolio: research.PortfolioDefinition{K: 3, LongNotional: .5, ShortNotional: .5, Mode: fportfolio.Full}, Costs: research.CostSpec{FeeRate: .0005, SlippageRate: .0005, FundingPolicy: "explicit-zero"}}},
+			InputConfig:    runner.InputConfig{HistoricalInput: archiveInput{digest: digest, chunks: []finput.Chunk{{Path: archive, From: from.UnixMilli() + day, To: to.UnixMilli() - 1}}}, Prices: runner.PriceStream{Source: "daily-prices", TimeFrame: "1d", Field: "price"}, Snapshot: fcore.SnapshotSpec{Universe: fcore.Universe{Version: "static-12-usdt-v1", Investable: sids, Reference: sids, Tradable: sids, Evaluation: sids, Tracked: sids, Static: true}, SIDMap: sidMap, Schemas: map[string]string{"kline": "ohlcv-quote-volume-v1", "daily-prices": "price-v1-terminal-close"}, SourceVersions: map[string]string{"kline": "binance-vision-daily-v1", "daily-prices": "ideal-next-open-terminal-close-v1"}, AdjustmentVersion: "raw", VisibilityPolicy: "available-at"}},
+		}
 		if err = writeConfig(filepath.Join(dir, "config.yml"), cfg); err != nil {
 			return err
 		}
@@ -158,6 +167,12 @@ func run(out string) error {
 		closeErr := events.Close()
 		if runErr != nil {
 			return fmt.Errorf("%s: %w", name, runErr)
+		}
+		if output.artifact == nil {
+			return fmt.Errorf("%s: runner did not report a run artifact", name)
+		}
+		if err = writeJSONLine(filepath.Join(dir, "run.json"), output.artifact); err != nil {
+			return err
 		}
 		if closeErr != nil {
 			return closeErr
@@ -191,8 +206,8 @@ func run(out string) error {
 	}
 	return writeReport(out, summaries, curves)
 }
-func putPrice(store *factor.VersionStore, sid int32, at int64, price float64) error {
-	return store.Put(factor.VersionRecord{Series: orm.DataSeries{Source: "daily-prices", Sid: sid, TimeMS: at, EndMS: at, TimeFrame: "1d", Values: map[string]any{"price": price}}, EventTime: at, AvailableAt: at, IngestedAt: at, Revision: 1, SourceVersion: "ideal-next-open-terminal-close-v1"})
+func putPrice(store *fstore.VersionStore, sid int32, at int64, price float64) error {
+	return store.Put(fstore.VersionRecord{Series: orm.DataSeries{Source: "daily-prices", Sid: sid, TimeMS: at, EndMS: at, TimeFrame: "1d", Values: map[string]any{"price": price}}, EventTime: at, AvailableAt: at, IngestedAt: at, Revision: 1, SourceVersion: "ideal-next-open-terminal-close-v1"})
 }
 func fetch(client *http.Client, url string, limit int64) ([]byte, error) {
 	resp, err := client.Get(url)
@@ -313,16 +328,45 @@ func parseCSV(input io.Reader, month time.Time) ([]candle, error) {
 	return result, nil
 }
 
-type reportOutput struct {
-	*runner.JSONOutput
-	points []point
+// archiveInput feeds one exported VersionStore archive to runner.Run. Only the
+// banbot host can grant runner.Config.Files (needed by Config.Chunks and
+// Config.ArtifactPath), so this standalone program opens the archive it wrote
+// itself through the public historical-input interface and writes run.json
+// from the artifact the runner reports to RunFinished.
+type archiveInput struct {
+	digest string
+	chunks []finput.Chunk
 }
 
-func (o *reportOutput) Executed(p *factor.TargetPortfolio, s backtest.State, at int64) error {
+func (a archiveInput) Identity() string {
+	id := "banstrats-archive:" + a.digest
+	for _, chunk := range a.chunks {
+		id += fmt.Sprintf(":%d-%d", chunk.From, chunk.To)
+	}
+	return id
+}
+func (a archiveInput) Ranges() []finput.Chunk { return append([]finput.Chunk(nil), a.chunks...) }
+func (a archiveInput) Open(ctx context.Context, rules finput.Rules, chunk finput.Chunk) (finput.HistoricalInput, error) {
+	return finput.OpenArchiveInput(ctx, rules, chunk)
+}
+
+type reportOutput struct {
+	*runner.JSONOutput
+	points   []point
+	artifact *runner.RunArtifact
+}
+
+// RunFinished keeps the versioned run artifact in addition to the event line.
+func (o *reportOutput) RunFinished(artifact runner.RunArtifact) error {
+	o.artifact = &artifact
+	return o.JSONOutput.RunFinished(artifact)
+}
+
+func (o *reportOutput) Executed(p *fportfolio.TargetPortfolio, s backtest.State, at int64) error {
 	o.points = append(o.points, point{at, s.NAV})
 	return o.JSONOutput.Executed(p, s, at)
 }
-func (o *reportOutput) TargetAccepted(p *factor.TargetPortfolio, s backtest.State, at int64) error {
+func (o *reportOutput) TargetAccepted(p *fportfolio.TargetPortfolio, s backtest.State, at int64) error {
 	return o.Executed(p, s, at)
 }
 
@@ -395,6 +439,15 @@ func writeJSON(path string, value any) error {
 	}
 	return os.WriteFile(path, append(raw, '\n'), 0644)
 }
+
+// writeJSONLine matches the single-line encoding of runner.WriteRunArtifact.
+func writeJSONLine(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(raw, '\n'), 0644)
+}
 func writeConfig(path string, c runner.Config) error {
 	// Export the example's replay settings as ordinary shallow strategy YAML.
 	// runner.Config is an internal API, not a supported CLI configuration format.
@@ -402,10 +455,18 @@ func writeConfig(path string, c runner.Config) error {
 	if name == "" {
 		name = c.StrategyID
 	}
+	ranges := c.Chunks
+	if c.HistoricalInput != nil {
+		ranges = c.HistoricalInput.Ranges()
+	}
+	chunks := make([]map[string]any, len(ranges))
+	for i, chunk := range ranges {
+		chunks[i] = map[string]any{"path": chunk.Path, "from": chunk.From, "to": chunk.To}
+	}
 	policy := map[string]any{
 		"name": name, "id": c.StrategyID, "account": c.AccountID, "engine": "factor",
 		"run_timeframes": []string{c.Factor.TimeFrame}, "params": c.Manifest.Parameters,
-		"chunks": c.Chunks, "prices": c.Prices, "initial_nav": c.InitialNAV, "max_records": c.MaxRecords,
+		"chunks": chunks, "prices": c.Prices, "initial_nav": c.InitialNAV, "max_records": c.MaxRecords,
 		"decision":  map[string]any{"interval_ms": c.DecisionInterval, "delay_ms": c.DecisionDelayMS, "latency_ms": c.LatencyMS, "expiry_ms": c.ExpiryMS, "max_pending": c.MaxPending},
 		"portfolio": map[string]any{"k": c.Manifest.Portfolio.K, "long_notional": c.Manifest.Portfolio.LongNotional, "short_notional": c.Manifest.Portfolio.ShortNotional, "mode": c.Manifest.Portfolio.Mode},
 		"research":  map[string]any{"labels": []any{}},

@@ -3,9 +3,9 @@ package main
 import (
 	"testing"
 
+	"github.com/banbox/banbot/cli"
 	"github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/data"
-	"github.com/banbox/banbot/entry"
+	datasource "github.com/banbox/banbot/data/source"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
 	"github.com/banbox/banbot/strat"
@@ -14,7 +14,7 @@ import (
 )
 
 func TestMainUnifiedCommandTree(t *testing.T) {
-	root := entry.NewRootCommand()
+	root := cli.NewRootCommand()
 	for _, tc := range []struct {
 		path  []string
 		flags []string
@@ -50,7 +50,7 @@ func TestMainRegistersCrossSectionDefinitions(t *testing.T) {
 		"CSMomentumExpr", "CSReversalExpr", "CSLowVolExpr", "CSTrendExpr", "CSVolumeMomentumExpr", "CSMultiFactorExpr",
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := runner.Config{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}}
+			cfg := runner.Config{DecisionConfig: runner.DecisionConfig{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1d"}}}
 			if _, _, err := runner.CompileDefinition(cfg); err != nil {
 				t.Fatalf("factor definition %s was not registered: %v", name, err)
 			}
@@ -58,8 +58,27 @@ func TestMainRegistersCrossSectionDefinitions(t *testing.T) {
 	}
 }
 
+// registeredSource resolves a statically registered data source through a throwaway runtime catalog.
+// newStrategy builds a registered strategy by its group:name.
+func newStrategy(name string) *strat.TradeStrat {
+	factory, ok := strat.GetStrategyFactory(name)
+	if !ok {
+		return nil
+	}
+	return factory(&config.RunPolicyConfig{Name: name})
+}
+
+func registeredSource(t *testing.T, name string) datasource.DataSource {
+	t.Helper()
+	catalog, err := datasource.RuntimeCatalogFromRegisteredSources()
+	if err != nil {
+		t.Fatalf("build data source catalog: %v", err)
+	}
+	return catalog.GetDataSource(name)
+}
+
 func TestMainBlankImportRegistersBinanceLongShortSource(t *testing.T) {
-	src := data.GetDataSource(longshort.SourceName)
+	src := registeredSource(t, longshort.SourceName)
 	if src == nil {
 		t.Fatalf("expected main package imports to register %s", longshort.SourceName)
 	}
@@ -69,7 +88,7 @@ func TestMainBlankImportRegistersBinanceLongShortSource(t *testing.T) {
 }
 
 func TestMainBlankImportRegistersFundingRateSource(t *testing.T) {
-	src := data.GetDataSource(fundingrate.SourceName)
+	src := registeredSource(t, fundingrate.SourceName)
 	if src == nil {
 		t.Fatalf("expected main package imports to register %s", fundingrate.SourceName)
 	}
@@ -79,7 +98,7 @@ func TestMainBlankImportRegistersFundingRateSource(t *testing.T) {
 }
 
 func TestMainBlankImportRegistersIdeaStrategy(t *testing.T) {
-	stgy := strat.New(&config.RunPolicyConfig{Name: "idea:cl"})
+	stgy := newStrategy("idea:cl")
 	if stgy == nil {
 		t.Fatal("expected main package imports to register idea:cl")
 	}
@@ -90,11 +109,11 @@ func TestMainRegistersAllStrategies(t *testing.T) {
 		"ma:dca", "ma:openClose", "ma:demo", "ma:demo_er", "ma:demo2",
 		"ma:demo_batch", "ma:demo_exit", "ma:edit_pairs", "ma:trail_stop", "ma:ws", "ma:postApi",
 		"grid:inv", "idea:cl", "rpc_ai:trade1",
-		"tmp:limit", "tmp:demo", "tmp:chg_pair", "tmp:llm_run", "tmp:trigger",
+		"tmp:limit", "tmp:demo", "tmp:chg_pair", "tmp:trigger",
 		"fundingrate:funding_rate_demo", "longshort:binance_ls_example",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if stgy := strat.New(&config.RunPolicyConfig{Name: name}); stgy == nil {
+			if stgy := newStrategy(name); stgy == nil {
 				t.Fatalf("strategy %s was not constructed", name)
 			}
 		})
@@ -105,7 +124,7 @@ func TestMainRegistersStatArbAndCarryDefinitions(t *testing.T) {
 	// Names are spelled out so this test depends on main.go's registration imports.
 	for _, name := range []string{"SAPairsEthBtc", "SARollingPairs", "SABasketJohansen", "SAResidualPCA", "SAResidualBench", "CarryBasis"} {
 		t.Run(name, func(t *testing.T) {
-			cfg := runner.Config{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1h"}}
+			cfg := runner.Config{DecisionConfig: runner.DecisionConfig{Definition: name, Factor: research.MomentumVolConfig{Source: "kline", Field: "close", TimeFrame: "1h"}}}
 			if _, _, err := runner.CompileDefinition(cfg); err != nil {
 				t.Fatalf("definition %s was not registered: %v", name, err)
 			}

@@ -31,57 +31,61 @@ func DerivFilter(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	minOIChg := pol.Def("minOIChg", 0.0, core.PNorm(-0.05, 0.1))
 
 	return &strat.TradeStrat{
-		WarmupNum:    period * 3,
-		EachMaxLong:  1,
-		EachMaxShort: 1,
-		OnStartUp: func(s *strat.StratJob) {
-			s.More = &derivState{funding: math.NaN(), oiChange: math.NaN(), premium: math.NaN()}
+		Spec: strat.Spec{
+			WarmupNum:    period * 3,
+			EachMaxLong:  1,
+			EachMaxShort: 1,
 		},
-		OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
-			// ExSymbol nil = current symbol; each source brings its own default timeframe set.
-			return []*strat.DataSub{
-				{Source: orm.SeriesSourceFundingRate, TimeFrame: "8h", WarmupNum: 3},
-				{Source: orm.SeriesSourceOpenInterest, TimeFrame: "1h", WarmupNum: oiLookback + 1,
-					SeriesFields: []string{orm.FieldOpenInterest}},
-				{Source: orm.SeriesSourcePremiumKline, TimeFrame: "1h", WarmupNum: 3},
-			}
-		},
-		OnData: strat.RouteData(strat.DataHandlers{
-			Custom: func(s *strat.StratJob, d strat.DataEvent) {
-				st := s.More.(*derivState)
-				switch d.Source {
-				case orm.SeriesSourceFundingRate:
-					st.funding = d.Float64("rate")
-				case orm.SeriesSourcePremiumKline:
-					st.premium = d.Float64("close")
-				case orm.SeriesSourceOpenInterest:
-					// Missing metrics are explicit NULLs: Series() yields NaN, which blocks entries below.
-					if oi := d.Series(orm.FieldOpenInterest); oi != nil {
-						st.oiChange = oi.Get(0)/oi.Get(oiLookback) - 1
+		Handlers: strat.Handlers{
+			OnStartUp: func(s *strat.StratJob) {
+				s.More = &derivState{funding: math.NaN(), oiChange: math.NaN(), premium: math.NaN()}
+			},
+			OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
+				// Ins nil = current symbol; each source brings its own default timeframe set.
+				return []*strat.DataSub{
+					{Source: orm.SeriesSourceFundingRate, TimeFrame: "8h", WarmupNum: 3},
+					{Source: orm.SeriesSourceOpenInterest, TimeFrame: "1h", WarmupNum: oiLookback + 1,
+						SeriesFields: []string{orm.FieldOpenInterest}},
+					{Source: orm.SeriesSourcePremiumKline, TimeFrame: "1h", WarmupNum: 3},
+				}
+			},
+			OnData: strat.RouteData(strat.DataHandlers{
+				Custom: func(s *strat.StratJob, d *strat.DataEvent) {
+					st := s.More.(*derivState)
+					switch d.Source {
+					case orm.SeriesSourceFundingRate:
+						st.funding = d.Float64("rate")
+					case orm.SeriesSourcePremiumKline:
+						st.premium = d.Float64("close")
+					case orm.SeriesSourceOpenInterest:
+						// Missing metrics are explicit NULLs: Series() yields NaN, which blocks entries below.
+						if oi := d.Series(orm.FieldOpenInterest); oi != nil {
+							st.oiChange = oi.Get(0)/oi.Get(oiLookback) - 1
+						}
 					}
-				}
-			},
-			Main: func(s *strat.StratJob, _ strat.DataEvent) {
-				e := s.Env
-				hi := ta.Highest(e.High, period).Back(1).Get(0)
-				lo := ta.Lowest(e.Low, period).Back(1).Get(0)
-				atr := ta.ATR(e.High, e.Low, e.Close, atrLen).Get(0)
-				st := s.More.(*derivState)
-				if math.IsNaN(hi) || math.IsNaN(lo) || math.IsNaN(atr) || atr <= 0 ||
-					s.GetOrderNum(0) > 0 || len(s.Entrys) > 0 {
-					return
-				}
-				// Every reading must be present and the open interest must confirm the breakout.
-				if math.IsNaN(st.funding+st.premium+st.oiChange) || st.oiChange < minOIChg {
-					return
-				}
-				c := e.Close.Get(0)
-				if c > hi && st.funding <= maxFunding && st.premium <= maxPremium {
-					s.OpenOrder(&strat.EnterReq{Tag: "brk_long", StopLossVal: atr * slMul})
-				} else if c < lo && st.funding >= -maxFunding && st.premium >= -maxPremium {
-					s.OpenOrder(&strat.EnterReq{Tag: "brk_short", Short: true, StopLossVal: atr * slMul})
-				}
-			},
-		}),
+				},
+				Main: func(s *strat.StratJob, _ *strat.DataEvent) {
+					e := s.Env
+					hi := ta.Highest(e.High, period).Back(1).Get(0)
+					lo := ta.Lowest(e.Low, period).Back(1).Get(0)
+					atr := ta.ATR(e.High, e.Low, e.Close, atrLen).Get(0)
+					st := s.More.(*derivState)
+					if math.IsNaN(hi) || math.IsNaN(lo) || math.IsNaN(atr) || atr <= 0 ||
+						s.Orders().Count(strat.Both) > 0 || s.Orders().PendingEntries() > 0 {
+						return
+					}
+					// Every reading must be present and the open interest must confirm the breakout.
+					if math.IsNaN(st.funding+st.premium+st.oiChange) || st.oiChange < minOIChg {
+						return
+					}
+					c := e.Close.Get(0)
+					if c > hi && st.funding <= maxFunding && st.premium <= maxPremium {
+						s.Enter(strat.Long, strat.Tag("brk_long"), strat.StopLossDist(atr*slMul), strat.Quiet())
+					} else if c < lo && st.funding >= -maxFunding && st.premium >= -maxPremium {
+						s.Enter(strat.Short, strat.Tag("brk_short"), strat.StopLossDist(atr*slMul), strat.Quiet())
+					}
+				},
+			}),
+		},
 	}
 }

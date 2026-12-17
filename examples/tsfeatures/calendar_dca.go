@@ -1,9 +1,9 @@
 package tsfeatures
 
 import (
-	"github.com/banbox/banbot/btime"
 	"github.com/banbox/banbot/config"
 	"github.com/banbox/banbot/core"
+	"github.com/banbox/banbot/market/calendar"
 	"github.com/banbox/banbot/strat"
 )
 
@@ -21,33 +21,37 @@ func CalendarDCA(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	maxUnits := pol.Def("maxUnits", 6, core.PNorm(1, 12))    // cap, in multiples of the base stake
 
 	return &strat.TradeStrat{
-		WarmupNum: 1,
-		OnStartUp: func(s *strat.StratJob) {
-			s.More = &dcaState{}
+		Spec: strat.Spec{
+			WarmupNum:    1,
+			EachMaxLong:  0, // unlimited same-direction orders: every installment is its own order
+			EachMaxShort: -1,
 		},
-		OnData: strat.RouteData(strat.DataHandlers{
-			Main: func(s *strat.StratJob, _ strat.DataEvent) {
-				st := s.More.(*dcaState)
-				prev := st.prevBarMS
-				st.prevBarMS = s.Env.TimeStart // maintained on every bar, warmup included
-				if s.IsWarmUp {
-					return
-				}
-				ms := s.Env.TimeStart
-				if !btime.IsFirstBarOfPeriodUTC(prev, ms, "month") {
-					return
-				}
-				if !btime.InMonthRangeUTC(ms, startMonth, endMonth) {
-					s.CloseOrders(&strat.ExitReq{Tag: "season_end", Dirt: core.OdDirtLong})
-					return
-				}
-				if s.Position(core.OdDirtLong, "") >= maxUnits {
-					return
-				}
-				s.OpenOrder(&strat.EnterReq{Tag: "monthly_dca", CostRate: 1})
+		Handlers: strat.Handlers{
+			OnStartUp: func(s *strat.StratJob) {
+				s.More = &dcaState{}
 			},
-		}),
-		EachMaxLong:  0, // unlimited same-direction orders: every installment is its own order
-		EachMaxShort: -1,
+			OnData: strat.RouteData(strat.DataHandlers{
+				Main: func(s *strat.StratJob, _ *strat.DataEvent) {
+					st := s.More.(*dcaState)
+					prev := st.prevBarMS
+					st.prevBarMS = s.Env.TimeStart // maintained on every bar, warmup included
+					if s.IsWarmUp() {
+						return
+					}
+					ms := s.Env.TimeStart
+					if !calendar.IsFirstBarOfPeriodUTC(prev, ms, "month") {
+						return
+					}
+					if !calendar.InMonthRangeUTC(ms, startMonth, endMonth) {
+						s.Exit(strat.Tag("season_end"), strat.OnSide(strat.Long), strat.Quiet())
+						return
+					}
+					if s.Position(strat.Long, "") >= maxUnits {
+						return
+					}
+					s.Enter(strat.Long, strat.Tag("monthly_dca"), strat.Cost(1), strat.Quiet())
+				},
+			}),
+		},
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/banbox/banbot/factor"
+	fportfolio "github.com/banbox/banbot/factor/portfolio"
 	"github.com/banbox/banbot/factor/research"
 )
 
@@ -15,7 +15,7 @@ import (
 // time on each decision. Missing/corrupt products return an error, so this example
 // never silently trades with an unvalidated recommendation.
 // Explicit portfolio.holding/transition.by_asset settings still take precedence.
-func NewParameterContext(manifestID string, artifacts []research.ParameterArtifact) (func(context.Context, *factor.PortfolioContext) error, error) {
+func NewParameterContext(manifestID string, artifacts []research.ParameterArtifact) (func(context.Context, *fportfolio.PortfolioContext) error, error) {
 	if manifestID == "" || len(artifacts) == 0 {
 		return nil, fmt.Errorf("crosssection: parameter resolver needs a training manifest and artifacts")
 	}
@@ -27,7 +27,7 @@ func NewParameterContext(manifestID string, artifacts []research.ParameterArtifa
 	if err := json.Unmarshal(raw, &owned); err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, c *factor.PortfolioContext) error {
+	return func(ctx context.Context, c *fportfolio.PortfolioContext) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -38,8 +38,8 @@ func NewParameterContext(manifestID string, artifacts []research.ParameterArtifa
 		if err != nil {
 			return err
 		}
-		holding := map[int32]factor.HoldingRule{}
-		transition := map[int32]factor.TransitionRule{}
+		holding := map[int32]fportfolio.HoldingRule{}
+		transition := map[int32]fportfolio.TransitionRule{}
 		// Include positions that have left the selection pool; their exit rules
 		// still matter. The runner maintains these execution subscriptions.
 		sids := map[int32]bool{}
@@ -88,8 +88,8 @@ func NewParameterContext(manifestID string, artifacts []research.ParameterArtifa
 			if maxBars > 0 && minBars > maxBars {
 				return fmt.Errorf("crosssection: minimum holding exceeds maximum for SID %d", sid)
 			}
-			holding[sid] = factor.HoldingRule{MinBars: minBars, MaxBars: maxBars}
-			transition[sid] = factor.TransitionRule{ExitSteps: steps}
+			holding[sid] = fportfolio.HoldingRule{MinBars: minBars, MaxBars: maxBars}
+			transition[sid] = fportfolio.TransitionRule{ExitSteps: steps}
 		}
 		c.HoldingRules, c.TransitionRules = holding, transition
 		return nil

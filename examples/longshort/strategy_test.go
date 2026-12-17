@@ -4,14 +4,14 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/banbox/banbot/biz"
 	"github.com/banbox/banbot/config"
 	"github.com/banbox/banbot/orm"
 	"github.com/banbox/banbot/strat"
+	"github.com/banbox/banbot/strat/engine"
 )
 
 func TestBinanceLongShortStrategyRegistersAndCollectsSubs(t *testing.T) {
-	stgy := strat.New(&config.RunPolicyConfig{Name: StrategyKey()})
+	stgy := newStrategy(StrategyKey())
 	if stgy == nil {
 		t.Fatalf("expected strategy constructor for %s", StrategyKey())
 	}
@@ -21,12 +21,12 @@ func TestBinanceLongShortStrategyRegistersAndCollectsSubs(t *testing.T) {
 	if stgy.OnData == nil {
 		t.Fatalf("expected OnData to be defined")
 	}
-	if stgy.OnInfoBar != nil {
+	if stgy.OnBar != nil {
 		t.Fatalf("expected strategy to use OnData/DataHub path only")
 	}
 	job := &strat.StratJob{
-		Strat:  stgy,
-		Symbol: &orm.ExSymbol{ID: 77, Exchange: "binance", Market: "future", Symbol: "BTCUSDT"},
+		Strat: stgy,
+		Ins:   &orm.Instrument{ID: 77, Scope: "binance", Kind: orm.KindPerp, Symbol: "BTCUSDT"},
 	}
 	subs := strat.CollectDataSubs(job)
 	if len(subs) != 1 {
@@ -36,8 +36,8 @@ func TestBinanceLongShortStrategyRegistersAndCollectsSubs(t *testing.T) {
 	if sub.Source != SourceName {
 		t.Fatalf("expected source %s, got %+v", SourceName, sub)
 	}
-	if sub.ExSymbol == nil || sub.ExSymbol.ID != job.Symbol.ID || sub.ExSymbol.Symbol != job.Symbol.Symbol {
-		t.Fatalf("expected current symbol subscription, got %+v", sub.ExSymbol)
+	if sub.Ins == nil || sub.Ins.ID != job.Ins.ID || sub.Ins.Symbol != job.Ins.Symbol {
+		t.Fatalf("expected current symbol subscription, got %+v", sub.Ins)
 	}
 	if sub.TimeFrame != DefaultTimeframe {
 		t.Fatalf("expected timeframe %s, got %s", DefaultTimeframe, sub.TimeFrame)
@@ -48,28 +48,13 @@ func TestBinanceLongShortStrategyRegistersAndCollectsSubs(t *testing.T) {
 }
 
 func TestBinanceLongShortStrategyOnDataAndDataHubProof(t *testing.T) {
-	oldAccounts := config.Accounts
-	oldInfoJobs := strat.AccInfoJobs
-	config.Accounts = map[string]*config.AccountConfig{config.DefAcc: {}}
-	strat.AccInfoJobs = map[string]map[string]map[string]*strat.StratJob{config.DefAcc: {}}
-	t.Cleanup(func() {
-		config.Accounts = oldAccounts
-		strat.AccInfoJobs = oldInfoJobs
-	})
-
 	job := newExampleJob(t, "BTCUSDT")
-	key := strat.DataSubKey(SourceName, job.Symbol.ID, DefaultTimeframe)
-	strat.AccInfoJobs[config.DefAcc][key] = map[string]*strat.StratJob{"example": job}
-
-	trader := &biz.Trader{}
 	events := []*orm.DataSeries{
-		newLongShortSeries(job.Symbol, 1704067200000, 0.61, 0.39, 1.56, true),
-		newLongShortSeries(job.Symbol, 1704153600000, 0.58, 0.42, 1.38, false),
+		newLongShortSeries(job.Ins, 1704067200000, 0.61, 0.39, 1.56, true),
+		newLongShortSeries(job.Ins, 1704153600000, 0.58, 0.42, 1.38, false),
 	}
 	for _, evt := range events {
-		if err := trader.FeedSeries(evt); err != nil {
-			t.Fatalf("FeedSeries returned error for source=%s sid=%d tf=%s: %v", evt.Source, evt.Sid, evt.TimeFrame, err)
-		}
+		feedCustom(job, evt)
 	}
 	state := EnsureStrategyState(job)
 	if state.LastError != "" {
@@ -81,7 +66,7 @@ func TestBinanceLongShortStrategyOnDataAndDataHubProof(t *testing.T) {
 	if state.IgnoredEvents != 0 {
 		t.Fatalf("expected 0 ignored events, got %d", state.IgnoredEvents)
 	}
-	if state.LastSource != SourceName || state.LastSid != job.Symbol.ID || state.LastTimeFrame != DefaultTimeframe {
+	if state.LastSource != SourceName || state.LastSid != job.Ins.ID || state.LastTimeFrame != DefaultTimeframe {
 		t.Fatalf("unexpected last routing identity: %+v", state)
 	}
 	if state.LastLongAccount != 0.58 || state.LastShortAccount != 0.42 || state.LastRatio != 1.38 {
@@ -105,10 +90,10 @@ func TestBinanceLongShortStrategyOnDataAndDataHubProof(t *testing.T) {
 	if state.LastEventWarmUp {
 		t.Fatalf("expected last event to be live, got warmup")
 	}
-	if state.LastJobWarmUp || job.IsWarmUp {
-		t.Fatalf("expected job warmup cleared after live event: state=%v job=%v", state.LastJobWarmUp, job.IsWarmUp)
+	if state.LastJobWarmUp || job.IsWarmUp() {
+		t.Fatalf("expected job warmup cleared after live event: state=%v job=%v", state.LastJobWarmUp, job.IsWarmUp())
 	}
-	latest := job.DataHub.Get(DefaultTimeframe, SourceName, job.Symbol.ID)
+	latest := job.DataHub.Get(DefaultTimeframe, SourceName, job.Ins.ID)
 	if latest == nil {
 		t.Fatalf("expected processed source fields")
 	}
@@ -125,9 +110,9 @@ func TestBinanceLongShortStrategyOnDataAndDataHubProof(t *testing.T) {
 
 func TestBinanceLongShortStrategyIgnoresUnrelatedSource(t *testing.T) {
 	job := newExampleJob(t, "BTCUSDT")
-	evt := newLongShortSeries(job.Symbol, 1704067200000, 0.51, 0.49, 1.04, false)
+	evt := newLongShortSeries(job.Ins, 1704067200000, 0.51, 0.49, 1.04, false)
 	evt.Source = "other_source"
-	job.Strat.OnData(job, strat.DataEvent{DataFields: job.SetData(evt), Role: strat.DataRoleCustom, Symbol: job.Symbol})
+	job.Strat.OnData(job, &strat.DataEvent{DataFields: setData(job, evt), Role: strat.DataRoleCustom, Symbol: job.Ins})
 	state := EnsureStrategyState(job)
 	if state.IgnoredEvents != 1 {
 		t.Fatalf("expected ignored event count 1, got %d", state.IgnoredEvents)
@@ -142,7 +127,7 @@ func TestBinanceLongShortStrategyIgnoresUnrelatedSource(t *testing.T) {
 
 func TestBinanceLongShortStrategyReportsNilDataFields(t *testing.T) {
 	job := newExampleJob(t, "BTCUSDT")
-	job.Strat.OnData(job, strat.DataEvent{Role: strat.DataRoleCustom, Symbol: job.Symbol})
+	job.Strat.OnData(job, &strat.DataEvent{Role: strat.DataRoleCustom, Symbol: job.Ins})
 	state := EnsureStrategyState(job)
 	if state.LastError != "data fields are nil" {
 		t.Fatalf("expected nil data fields error, got %s", state.LastError)
@@ -151,9 +136,9 @@ func TestBinanceLongShortStrategyReportsNilDataFields(t *testing.T) {
 
 func TestBinanceLongShortStrategyReportsMalformedValues(t *testing.T) {
 	job := newExampleJob(t, "BTCUSDT")
-	evt := newLongShortSeries(job.Symbol, 1704067200000, 0.5, 0.5, 1.0, false)
+	evt := newLongShortSeries(job.Ins, 1704067200000, 0.5, 0.5, 1.0, false)
 	evt.Values = map[string]any{FieldShortAccount: 0.5, FieldRatio: 1.0}
-	job.Strat.OnData(job, strat.DataEvent{DataFields: job.SetData(evt), Role: strat.DataRoleCustom, Symbol: job.Symbol})
+	job.Strat.OnData(job, &strat.DataEvent{DataFields: setData(job, evt), Role: strat.DataRoleCustom, Symbol: job.Ins})
 	state := EnsureStrategyState(job)
 	if state.LastError != "invalid data field "+FieldLongAccount+" for source="+SourceName+" sid=77 tf="+DefaultTimeframe+": field is missing" {
 		t.Fatalf("expected malformed longAccount error, got %s", state.LastError)
@@ -167,14 +152,12 @@ func TestBinanceLongShortDataHubWindowBoundedAndLatestReadable(t *testing.T) {
 	job := newExampleJob(t, "BTCUSDT")
 	job.DataHub = strat.NewDataHub(2)
 	events := []*orm.DataSeries{
-		newLongShortSeries(job.Symbol, 1704067200000, 0.60, 0.40, 1.50, true),
-		newLongShortSeries(job.Symbol, 1704153600000, 0.57, 0.43, 1.33, false),
-		newLongShortSeries(job.Symbol, 1704240000000, 0.55, 0.45, 1.22, false),
+		newLongShortSeries(job.Ins, 1704067200000, 0.60, 0.40, 1.50, true),
+		newLongShortSeries(job.Ins, 1704153600000, 0.57, 0.43, 1.33, false),
+		newLongShortSeries(job.Ins, 1704240000000, 0.55, 0.45, 1.22, false),
 	}
 	for _, evt := range events {
-		fields := job.SetData(evt)
-		job.IsWarmUp = evt.IsWarmUp
-		job.Strat.OnData(job, strat.DataEvent{DataFields: fields, Role: strat.DataRoleCustom, Symbol: job.Symbol})
+		feedCustom(job, evt)
 	}
 	state := EnsureStrategyState(job)
 	if state.LastError != "" {
@@ -189,7 +172,7 @@ func TestBinanceLongShortDataHubWindowBoundedAndLatestReadable(t *testing.T) {
 	if !reflect.DeepEqual(state.WindowWarmups, []bool{false, false}) {
 		t.Fatalf("unexpected bounded warmups: %+v", state.WindowWarmups)
 	}
-	latest := job.DataHub.Get(DefaultTimeframe, SourceName, job.Symbol.ID)
+	latest := job.DataHub.Get(DefaultTimeframe, SourceName, job.Ins.ID)
 	if latest == nil || latest.TimeMS != 1704240000000 {
 		t.Fatalf("unexpected latest after bounded window test: %+v", latest)
 	}
@@ -204,11 +187,11 @@ func TestBinanceLongShortDataHubWindowBoundedAndLatestReadable(t *testing.T) {
 func TestBinanceLongShortDataHubIgnoresLegacyKlineEntriesWithSameSidAndTf(t *testing.T) {
 	job := newExampleJob(t, "BTCUSDT")
 	job.DataHub = strat.NewDataHub(4)
-	longShortWarmup := newLongShortSeries(job.Symbol, 1704067200000, 0.61, 0.39, 1.56, true)
+	longShortWarmup := newLongShortSeries(job.Ins, 1704067200000, 0.61, 0.39, 1.56, true)
 	legacyKline := &orm.DataSeries{
 		Source:    "kline",
-		Sid:       job.Symbol.ID,
-		ExSymbol:  job.Symbol,
+		Sid:       job.Ins.ID,
+		Ins:       job.Ins,
 		TimeMS:    1704153600000,
 		EndMS:     1704240000000,
 		TimeFrame: DefaultTimeframe,
@@ -221,15 +204,11 @@ func TestBinanceLongShortDataHubIgnoresLegacyKlineEntriesWithSameSidAndTf(t *tes
 			"volume": 12.0,
 		},
 	}
-	longShortLive := newLongShortSeries(job.Symbol, 1704240000000, 0.58, 0.42, 1.38, false)
+	longShortLive := newLongShortSeries(job.Ins, 1704240000000, 0.58, 0.42, 1.38, false)
 
-	fields := job.SetData(longShortWarmup)
-	job.IsWarmUp = longShortWarmup.IsWarmUp
-	job.Strat.OnData(job, strat.DataEvent{DataFields: fields, Role: strat.DataRoleCustom, Symbol: job.Symbol})
-	job.SetData(legacyKline)
-	fields = job.SetData(longShortLive)
-	job.IsWarmUp = longShortLive.IsWarmUp
-	job.Strat.OnData(job, strat.DataEvent{DataFields: fields, Role: strat.DataRoleCustom, Symbol: job.Symbol})
+	feedCustom(job, longShortWarmup)
+	setData(job, legacyKline)
+	feedCustom(job, longShortLive)
 
 	state := EnsureStrategyState(job)
 	if state.LastError != "" {
@@ -244,24 +223,24 @@ func TestBinanceLongShortDataHubIgnoresLegacyKlineEntriesWithSameSidAndTf(t *tes
 	if !reflect.DeepEqual(state.WindowWarmups, []bool{true, false}) {
 		t.Fatalf("expected strategy warmup window to remain source-scoped, got %+v", state.WindowWarmups)
 	}
-	if got := job.DataHub.Get(DefaultTimeframe, "kline", job.Symbol.ID); got == nil || got.TimeMS != legacyKline.TimeMS {
+	if got := job.DataHub.Get(DefaultTimeframe, "kline", job.Ins.ID); got == nil || got.TimeMS != legacyKline.TimeMS {
 		t.Fatalf("expected legacy kline fields preserved separately, got %+v", got)
 	}
-	if got := job.DataHub.Get(DefaultTimeframe, SourceName, job.Symbol.ID); got == nil || got.TimeMS != longShortLive.TimeMS {
+	if got := job.DataHub.Get(DefaultTimeframe, SourceName, job.Ins.ID); got == nil || got.TimeMS != longShortLive.TimeMS {
 		t.Fatalf("expected longshort fields preserved separately, got %+v", got)
 	}
 }
 
 func newExampleJob(t *testing.T, symbol string) *strat.StratJob {
 	t.Helper()
-	stgy := strat.New(&config.RunPolicyConfig{Name: StrategyKey()})
+	stgy := newStrategy(StrategyKey())
 	if stgy == nil {
 		t.Fatalf("expected strategy instance")
 	}
 	job := &strat.StratJob{
 		Strat:     stgy,
 		DataHub:   strat.NewDataHub(),
-		Symbol:    &orm.ExSymbol{ID: 77, Exchange: "binance", Market: "future", Symbol: symbol},
+		Ins:       &orm.Instrument{ID: 77, Scope: "binance", Kind: orm.KindPerp, Symbol: symbol},
 		Account:   config.DefAcc,
 		TimeFrame: DefaultTimeframe,
 	}
@@ -269,11 +248,11 @@ func newExampleJob(t *testing.T, symbol string) *strat.StratJob {
 	return job
 }
 
-func newLongShortSeries(exs *orm.ExSymbol, timeMS int64, longAccount, shortAccount, ratio float64, warmup bool) *orm.DataSeries {
+func newLongShortSeries(exs *orm.Instrument, timeMS int64, longAccount, shortAccount, ratio float64, warmup bool) *orm.DataSeries {
 	return &orm.DataSeries{
 		Source:    SourceName,
 		Sid:       exs.ID,
-		ExSymbol:  exs,
+		Ins:       exs,
 		TimeMS:    timeMS,
 		EndMS:     timeMS + 86400000,
 		TimeFrame: DefaultTimeframe,
@@ -285,4 +264,24 @@ func newLongShortSeries(exs *orm.ExSymbol, timeMS int64, longAccount, shortAccou
 			FieldRatio:        ratio,
 		},
 	}
+}
+
+func newStrategy(name string) *strat.TradeStrat {
+	factory, ok := strat.GetStrategyFactory(name)
+	if !ok {
+		return nil
+	}
+	return factory(&config.RunPolicyConfig{Name: name})
+}
+
+// setData feeds one event into the job's data hub the way the runtime does before delivering it.
+func setData(job *strat.StratJob, evt *orm.DataSeries) *strat.DataFields {
+	return engine.Of(job).Eng().SetData(evt)
+}
+
+// feedCustom mimics the runtime path of a custom (non-kline) event: warm-up flag, hub update, OnData.
+func feedCustom(job *strat.StratJob, evt *orm.DataSeries) {
+	engine.Of(job).SetWarmUp(evt.IsWarmUp)
+	fields := setData(job, evt)
+	job.Strat.OnData(job, &strat.DataEvent{DataFields: fields, Role: strat.DataRoleCustom, Symbol: job.Ins})
 }

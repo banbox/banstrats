@@ -4,7 +4,8 @@ import (
 	"math"
 
 	"github.com/banbox/banbot/factor/runner"
-	"github.com/banbox/banbot/factor/statistics"
+	"github.com/banbox/banbot/factor/stat"
+	fstatarb "github.com/banbox/banbot/factor/strategies/statarb"
 )
 
 // legVolFeature is the per-leg realised-volatility column exposed to EntryFilter.
@@ -26,14 +27,14 @@ const legVolFeature = "vol"
 //	maxLegVol         EntryFilter: skip entries when either leg's 24-bar return std exceeds this
 //	kalman            1: Kalman random-walk hedge instead of rolling log-OLS (kalmanDelta, kalmanVe; 0 = defaults)
 //	dynamicHedge      1: keep refreshing an open pair's hedge ratio instead of freezing it at entry
-func pairsSpec(p *runner.Params) (runner.PairsSpec, error) {
-	spec := runner.PairsSpec{
-		Pairs: []runner.Pair{
+func pairsSpec(p *runner.Params) (fstatarb.PairsSpec, error) {
+	spec := fstatarb.PairsSpec{
+		Pairs: []fstatarb.Pair{
 			{Y: "ETH/USDT:USDT", X: "BTC/USDT:USDT"},
 			{Y: "SOL/USDT:USDT", X: "ETH/USDT:USDT"},
 		},
 		Window: p.Int("window", 120),
-		Band: statistics.BandConfig{
+		Band: stat.BandConfig{
 			Entry:   p.Float("entry", 2),
 			Exit:    p.Float("exit", 0.5),
 			Stop:    p.Float("stop", 4),
@@ -68,8 +69,8 @@ func pairsSpec(p *runner.Params) (runner.PairsSpec, error) {
 // volatilityGate blocks new entries while either leg is in a volatility spike
 // and while the feature is still warming up. It only reads point-in-time leg
 // features, and the framework never applies it to exits or stops.
-func volatilityGate(limit float64) func(runner.PairFilterContext) bool {
-	return func(c runner.PairFilterContext) bool {
+func volatilityGate(limit float64) func(fstatarb.PairFilterContext) bool {
+	return func(c fstatarb.PairFilterContext) bool {
 		y, okY := c.FeatureY(legVolFeature)
 		x, okX := c.FeatureX(legVolFeature)
 		return okY && okX && !math.IsNaN(y) && !math.IsNaN(x) && y <= limit && x <= limit

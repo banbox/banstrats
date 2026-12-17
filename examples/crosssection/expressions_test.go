@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	botconfig "github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/factor"
+	fcore "github.com/banbox/banbot/factor/core"
 	"github.com/banbox/banbot/factor/expr"
 	"github.com/banbox/banbot/factor/research"
 	"github.com/banbox/banbot/factor/runner"
@@ -108,11 +108,11 @@ func TestExpressionsMatchGoGraphs(t *testing.T) {
 			if plan.WarmupLength() != legacy.WarmupLength() {
 				t.Fatal("warmup changed")
 			}
-			session, err := factor.NewSession(plan)
+			session, err := fcore.NewSession(plan)
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldSession, err := factor.NewSession(legacy)
+			oldSession, err := fcore.NewSession(legacy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,9 +159,9 @@ func TestExpressionsMatchGoGraphs(t *testing.T) {
 	}
 }
 
-func assertNumeric(t *testing.T, bar int, column string, sid int32, got, want factor.Numeric) {
+func assertNumeric(t *testing.T, bar int, column string, sid int32, got, want fcore.Numeric) {
 	t.Helper()
-	if got.Validity != want.Validity || (want.Validity == factor.Valid && math.Abs(got.Value-want.Value) > 1e-10+1e-8*math.Abs(want.Value)) {
+	if got.Validity != want.Validity || (want.Validity == fcore.Valid && math.Abs(got.Value-want.Value) > 1e-10+1e-8*math.Abs(want.Value)) {
 		t.Fatalf("bar %d %s SID %d got %+v want %+v", bar, column, sid, got, want)
 	}
 }
@@ -182,21 +182,21 @@ func TestExpressionHandCalculationAndResearch(t *testing.T) {
 	for sid := int32(1); sid <= 3; sid++ {
 		// Population z-score of [0,.1,.2] and [1,2,3] is identical.
 		want := float64(sid-2) * math.Sqrt(1.5)
-		assertNumeric(t, 1, "momentum", sid, frame.Values["momentum"][sid], factor.Numeric{Value: want, Validity: factor.Valid})
-		assertNumeric(t, 1, "liquidity", sid, frame.Values["liquidity"][sid], factor.Numeric{Value: want, Validity: factor.Valid})
-		assertNumeric(t, 1, "score", sid, scores[sid], factor.Numeric{Value: want, Validity: factor.Valid})
+		assertNumeric(t, 1, "momentum", sid, frame.Values["momentum"][sid], fcore.Numeric{Value: want, Validity: fcore.Valid})
+		assertNumeric(t, 1, "liquidity", sid, frame.Values["liquidity"][sid], fcore.Numeric{Value: want, Validity: fcore.Valid})
+		assertNumeric(t, 1, "score", sid, scores[sid], fcore.Numeric{Value: want, Validity: fcore.Valid})
 	}
 	var labels []research.Label
 	for sid := int32(1); sid <= 3; sid++ {
-		labels = append(labels, research.Label{Name: "forward", Kind: research.CloseToClose, SID: sid, DecisionTime: frame.DecisionTime, BeginAt: frame.DecisionTime, EndAt: frame.DecisionTime + 86400000, MatureAt: frame.DecisionTime + 86400000, AvailableAt: frame.DecisionTime + 86400000, Value: factor.Numeric{Value: float64(sid) * .01, Validity: factor.Valid}, Resolved: true})
+		labels = append(labels, research.Label{Name: "forward", Kind: research.CloseToClose, SID: sid, DecisionTime: frame.DecisionTime, BeginAt: frame.DecisionTime, EndAt: frame.DecisionTime + 86400000, MatureAt: frame.DecisionTime + 86400000, AvailableAt: frame.DecisionTime + 86400000, Value: fcore.Numeric{Value: float64(sid) * .01, Validity: fcore.Valid}, Resolved: true})
 	}
-	report, err := research.Evaluate(frame, factor.Universe{Evaluation: []int32{1, 2, 3}, Static: true}, labels, research.EvaluationSpec{AsOf: frame.DecisionTime + 86400000})
+	report, err := research.Evaluate(frame, fcore.Universe{Evaluation: []int32{1, 2, 3}, Static: true}, labels, research.EvaluationSpec{AsOf: frame.DecisionTime + 86400000})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, metrics := range report.Columns {
 		label := metrics.Labels["forward"]
-		if metrics.Coverage != 1 || label.Pairs != 3 || label.RankIC.Validity != factor.Valid || math.Abs(label.RankIC.Value-1) > 1e-10 {
+		if metrics.Coverage != 1 || label.Pairs != 3 || label.RankIC.Validity != fcore.Valid || math.Abs(label.RankIC.Value-1) > 1e-10 {
 			t.Fatalf("%s research report: %+v", name, metrics)
 		}
 	}
@@ -207,14 +207,15 @@ func TestGoOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, parseErr := botconfig.ParseUnifiedYAML(raw, "runtime.yml")
+	spec, parseErr := botconfig.ParseSpec(raw, "runtime.yml", botconfig.EnvDisabled())
 	if parseErr != nil {
 		t.Fatal(parseErr)
 	}
-	if len(u.RunPolicy) != 1 || u.RunPolicy[0].Engine != botconfig.EngineFactor {
+	u := spec.View()
+	if len(u.Policies) != 1 || u.Policies[0].Engine != botconfig.EngineFactor {
 		t.Fatal("missing Go factor strategy")
 	}
-	policy := u.RunPolicy[0]
+	policy := u.Policies[0]
 	c := config(policy.Name, policy.Params)
 	c.Factor.TimeFrame = policy.RunTimeframes[0]
 	plan, combo, err := runner.CompileDefinition(c)
@@ -231,7 +232,7 @@ func TestExpressionOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := botconfig.ParseUnifiedYAML(raw, "expressions.yml"); err != nil {
+	if _, err := botconfig.ParseSpec(raw, "expressions.yml", botconfig.EnvDisabled()); err != nil {
 		t.Fatal(err)
 	}
 	var overlay struct {
@@ -245,19 +246,21 @@ func TestExpressionOverlay(t *testing.T) {
 	if len(overlay.Policies) != 1 {
 		t.Fatal("missing strategy")
 	}
-	plan, combo, err := runner.CompileDefinition(runner.Config{Expressions: &overlay.Policies[0].Expressions, DecisionInterval: 86400000})
+	plan, combo, err := runner.CompileDefinition(runner.Config{
+		DecisionConfig: runner.DecisionConfig{Expressions: &overlay.Policies[0].Expressions, DecisionInterval: 86400000},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(plan.Outputs()) != 2 || len(combo.Columns) != 2 {
 		t.Fatal("overlay lost outputs or weights")
 	}
-	session, err := factor.NewSession(plan)
+	session, err := fcore.NewSession(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var frame factor.Frame
-	var snap *factor.Snapshot
+	var frame fcore.Frame
+	var snap *fcore.Snapshot
 	for bar := 0; bar < 45; bar++ {
 		rows := map[int32]map[string]any{}
 		for sid := int32(1); sid <= 4; sid++ {
@@ -277,11 +280,11 @@ func TestExpressionOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sid := range []int32{1, 2, 3} {
-		if scores[sid].Validity != factor.Valid {
+		if scores[sid].Validity != fcore.Valid {
 			t.Fatalf("valid asset %d not scored", sid)
 		}
 	}
-	if scores[4].Validity != factor.Null {
+	if scores[4].Validity != fcore.Null {
 		t.Fatal("risk denominator floor filled NULL")
 	}
 }
@@ -297,7 +300,7 @@ func TestExpressionCustomPriceField(t *testing.T) {
 		if len(plan.Inputs()) != 1 || len(plan.Inputs()[0].Fields) != 1 || plan.Inputs()[0].Fields[0] != field {
 			t.Fatalf("field binding lost %q: %+v", field, plan.Inputs())
 		}
-		session, err := factor.NewSession(plan)
+		session, err := fcore.NewSession(plan)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,7 +309,7 @@ func TestExpressionCustomPriceField(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bar == 1 && (frame.Values["momentum"][1].Validity != factor.Valid || frame.Values["momentum"][1].Value <= 0 || frame.Values["momentum"][3].Validity != factor.Null) {
+			if bar == 1 && (frame.Values["momentum"][1].Validity != fcore.Valid || frame.Values["momentum"][1].Value <= 0 || frame.Values["momentum"][3].Validity != fcore.Null) {
 				t.Fatalf("custom field semantics changed: %+v", frame.Values)
 			}
 		}

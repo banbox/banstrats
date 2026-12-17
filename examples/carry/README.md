@@ -8,7 +8,7 @@
 
 - 价差模型 `ratio`：对永续/现货比值做滚动布林带 z-score，对冲比固定为 1，即每对持有 `gross/2` 的空永续和 `gross/2` 的多现货。
 - 只做空价差：`Band.ShortOnly` 禁止“买永续、卖现货”的反向价差，`LongOnlySpot` 再次拦截任何会让现货腿变成空头的入场（诊断 `pair-spot-short-blocked`）。账本本身也禁止裸做空现货。
-- 多市场运行：基础配置需要 `market_type: linear` 和 `extra_markets: [spot]`，池里同时放现货 `BTC/USDT` 与永续 `BTC/USDT:USDT`。资金费只对永续腿结算，现货腿的资金费恒为 0。[carry.yml](carry.yml) 已包含这三项。
+- 多市场运行：基础配置需要同一场所的永续市场 `markets.crypto`（`type: linear`、`kind: perp`）和现货市场 `markets.crypto_spot`（`type: spot`），池里同时放现货 `BTC/USDT` 与永续 `BTC/USDT:USDT`。资金费只对永续腿结算，现货腿的资金费恒为 0。[carry.yml](carry.yml) 已包含这两个市场和 `pairs`。
 
 ## 运行
 
@@ -17,7 +17,7 @@ go build -o bot .
 ./bot backtest --config your-runtime.yml --config examples/carry/carry.yml
 ```
 
-数据库需要覆盖回测窗口内的现货 K 线、永续 K 线（1h 和 1m）以及 `funding_rate` 资金费数据；模板使用 `funding_policy: storage`，从内置资金费表读取结算记录。`your-runtime.yml` 是自己的交易所、数据库与 `time_range` 配置，`market_type`、`extra_markets` 和 `pairs` 会被模板覆盖。
+数据库需要覆盖回测窗口内的现货 K 线、永续 K 线（1h 和 1m）以及 `funding_rate` 资金费数据；模板使用 `funding_policy: storage`，从内置资金费表读取结算记录。`your-runtime.yml` 是自己的数据库、账户与时间范围配置，`markets` 和 `pairs` 会被模板覆盖；模板里的 `venue: binance` 按需修改。
 
 ## 参数
 

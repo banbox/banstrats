@@ -34,59 +34,63 @@ func InvGrid(pol *config.RunPolicyConfig) *strat.TradeStrat {
 	initRate := int(pol.Def("initRate", 3, core.PNorm(0.7, 7.3)))
 	maxAdd := 5
 	return &strat.TradeStrat{
-		WarmupNum:     100,
-		StopEnterBars: 9999999,
-		OnPairInfos: func(s *strat.StratJob) []*strat.PairSub {
-			return []*strat.PairSub{
-				{Pair: "_cur_", TimeFrame: "15m", WarmupNum: 100},
-			}
+		Spec: strat.Spec{
+			WarmupNum:     100,
+			StopEnterBars: 9999999,
 		},
-		OnStartUp: func(s *strat.StratJob) {
-			s.More = &GridV1{Grid: NewGrid(initRate, maxAdd, 6, true)}
-		},
-		OnData: strat.RouteData(strat.DataHandlers{
-			Main: func(s *strat.StratJob, _ strat.DataEvent) {
-				m, _ := s.More.(*GridV1)
-				if m == nil {
-					return
+		Handlers: strat.Handlers{
+			OnDataSubs: func(s *strat.StratJob) []*strat.DataSub {
+				return []*strat.DataSub{
+					s.Feeds().Ref("_cur_", "15m", 100),
 				}
-				if s.OrderNum == 0 {
-					if m.Unit <= 0 || math.IsNaN(m.Unit) || math.IsInf(m.Unit, 0) || m.bigER >= 0.3 || s.IsWarmUp {
+			},
+			OnStartUp: func(s *strat.StratJob) {
+				s.More = &GridV1{Grid: NewGrid(initRate, maxAdd, 6, true)}
+			},
+			OnData: strat.RouteData(strat.DataHandlers{
+				Main: func(s *strat.StratJob, _ *strat.DataEvent) {
+					m, _ := s.More.(*GridV1)
+					if m == nil {
 						return
 					}
-					m.Open(s)
-				} else {
-					m.CheckPos(s)
-				}
-			},
-			Info: func(s *strat.StratJob, data strat.DataEvent) {
-				m, _ := s.More.(*GridV1)
-				if m == nil || data.TimeFrame != "15m" {
-					return
-				}
-				high, low, close := data.Series("high"), data.Series("low"), data.Series("close")
-				if high == nil || low == nil || close == nil {
-					return
-				}
-				m.bigER = ta.ER(close, 20).Get(0)
-				atr := ta.ATR(high, low, close, lenAtr)
-				atrBase := ta.Lowest(ta.Highest(atr, lenAtr), baseAtrLen).Get(0)
-				ma5 := ta.SMA(close, 10).Get(0)
-				ma20 := ta.SMA(close, 50).Get(0)
-				if s.OrderNum == 0 {
-					// Update grid cell size when not in position
-					// 未持仓时更新网格单元大小
-					m.Unit = atrBase * unitRate
-					m.Dirt = core.OdDirtShort
-					if ma5 < ma20 {
-						m.Dirt = core.OdDirtLong
+					if s.Orders().Count(strat.Both) == 0 {
+						if m.Unit <= 0 || math.IsNaN(m.Unit) || math.IsInf(m.Unit, 0) || m.bigER >= 0.3 || s.IsWarmUp() {
+							return
+						}
+						m.Open(s)
+					} else {
+						m.CheckPos(s)
 					}
-				}
+				},
+				Info: func(s *strat.StratJob, data *strat.DataEvent) {
+					m, _ := s.More.(*GridV1)
+					if m == nil || data.TimeFrame != "15m" {
+						return
+					}
+					high, low, close := data.Series("high"), data.Series("low"), data.Series("close")
+					if high == nil || low == nil || close == nil {
+						return
+					}
+					m.bigER = ta.ER(close, 20).Get(0)
+					atr := ta.ATR(high, low, close, lenAtr)
+					atrBase := ta.Lowest(ta.Highest(atr, lenAtr), baseAtrLen).Get(0)
+					ma5 := ta.SMA(close, 10).Get(0)
+					ma20 := ta.SMA(close, 50).Get(0)
+					if s.Orders().Count(strat.Both) == 0 {
+						// Update grid cell size when not in position
+						// 未持仓时更新网格单元大小
+						m.Unit = atrBase * unitRate
+						m.Dirt = core.OdDirtShort
+						if ma5 < ma20 {
+							m.Dirt = core.OdDirtLong
+						}
+					}
+				},
+			}),
+			OnOrderChange: func(s *strat.StratJob, od *ormo.InOutOrder, chgType int) {
+				m, _ := s.More.(*GridV1)
+				m.OnOrderChange(s, od, chgType)
 			},
-		}),
-		OnOrderChange: func(s *strat.StratJob, od *ormo.InOutOrder, chgType int) {
-			m, _ := s.More.(*GridV1)
-			m.OnOrderChange(s, od, chgType)
 		},
 	}
 }

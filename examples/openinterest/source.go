@@ -8,10 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/banbox/banbot/data"
-	"github.com/banbox/banbot/exg"
+	"github.com/banbox/banbot/data/source"
 	"github.com/banbox/banbot/orm"
-	banbinance "github.com/banbox/banexg/binance"
+	ormstorage "github.com/banbox/banbot/orm/storage"
+	"github.com/banbox/banexg"
+	banbinance "github.com/banbox/banexg/exchanges/binance"
 	utils2 "github.com/banbox/banexg/utils"
 )
 
@@ -37,18 +38,25 @@ type historyRow struct {
 	Timestamp         json.RawMessage `json:"timestamp"`
 }
 
-func FetchHistory(ctx context.Context, exs *orm.ExSymbol, startMS, endMS int64) ([]Row, error) {
-	return FetchHistoryWith(ctx, exs, startMS, endMS, defaultFetchFunc)
+// FetchHistory pulls the history of ins from the given (Binance futures) venue, typically the data venue of the
+// instrument (source.Env.DataVenue) or an exchange created by the caller.
+func FetchHistory(ctx context.Context, venue banexg.Venue, ins *orm.Instrument, startMS, endMS int64) ([]Row, error) {
+	return fetchHistory(ctx, venue, ins, startMS, endMS, venueFetchFunc(venue))
 }
 
-func FetchHistoryWith(ctx context.Context, exs *orm.ExSymbol, startMS, endMS int64, fetch FetchFunc) ([]Row, error) {
+// FetchHistoryWith is FetchHistory with an injected transport; the symbol is mapped without a venue market table.
+func FetchHistoryWith(ctx context.Context, exs *orm.Instrument, startMS, endMS int64, fetch FetchFunc) ([]Row, error) {
+	return fetchHistory(ctx, nil, exs, startMS, endMS, fetch)
+}
+
+func fetchHistory(ctx context.Context, venue banexg.Venue, exs *orm.Instrument, startMS, endMS int64, fetch FetchFunc) ([]Row, error) {
 	if fetch == nil {
 		return nil, wrapErr(exs, "fetch", "fetch function is required")
 	}
 	if exs == nil {
-		return nil, wrapErr(nil, "request", "exsymbol is required")
+		return nil, wrapErr(nil, "request", "instrument is required")
 	}
-	symbol, err := binanceSymbol(exs.Symbol)
+	symbol, err := binanceSymbol(venue, exs.Symbol)
 	if err != nil {
 		return nil, wrapErr(exs, "request", "%v", err)
 	}
@@ -100,38 +108,40 @@ func FetchHistoryWith(ctx context.Context, exs *orm.ExSymbol, startMS, endMS int
 	return rows, nil
 }
 
-func FetchAndSave(ctx context.Context, exs *orm.ExSymbol, startMS, endMS int64) ([]Row, error) {
-	rows, err := FetchHistory(ctx, exs, startMS, endMS)
+func FetchAndSave(ctx context.Context, venue banexg.Venue, storage *ormstorage.Storage, exs *orm.Instrument, startMS, endMS int64) ([]Row, error) {
+	rows, err := FetchHistory(ctx, venue, exs, startMS, endMS)
 	if err != nil {
 		return nil, err
 	}
-	if err := Save(ctx, exs, rows); err != nil {
+	if err := Save(ctx, storage, exs, rows); err != nil {
 		return nil, wrapErr(exs, "store", "%v", err)
 	}
 	return rows, nil
 }
 
-func defaultFetchFunc(ctx context.Context, req FetchRequest) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func venueFetchFunc(venue banexg.Venue) FetchFunc {
+	return func(ctx context.Context, req FetchRequest) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if venue == nil {
+			return nil, fmt.Errorf("exchange is not configured")
+		}
+		rsp, err := venue.Call(req.Method, cloneParams(req.Params))
+		if err != nil {
+			return nil, err
+		}
+		if rsp == nil {
+			return nil, fmt.Errorf("exchange returned nil response")
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return []byte(rsp.Content), nil
 	}
-	if exg.Default == nil {
-		return nil, fmt.Errorf("default exchange is not configured")
-	}
-	rsp, err := exg.Default.Call(req.Method, cloneParams(req.Params))
-	if err != nil {
-		return nil, err
-	}
-	if rsp == nil {
-		return nil, fmt.Errorf("exchange returned nil response")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return []byte(rsp.Content), nil
 }
 
-func normalizePayload(exs *orm.ExSymbol, apiSymbol string, payload []byte) ([]Row, error) {
+func normalizePayload(exs *orm.Instrument, apiSymbol string, payload []byte) ([]Row, error) {
 	var raw []historyRow
 	if err := utils2.Unmarshal(payload, &raw, utils2.JsonNumDefault); err != nil {
 		return nil, wrapErr(exs, "parse", "invalid JSON payload: %v", err)
@@ -144,19 +154,19 @@ func normalizePayload(exs *orm.ExSymbol, apiSymbol string, payload []byte) ([]Ro
 		if item.Symbol != apiSymbol && item.Symbol != exs.Symbol {
 			return nil, wrapErr(exs, "parse", "row[%d] symbol %q does not match %q", idx, item.Symbol, exs.Symbol)
 		}
-		timeMS, err := data.ParseJSONInt(item.Timestamp, "timestamp")
+		timeMS, err := source.ParseJSONInt(item.Timestamp, "timestamp")
 		if err != nil {
 			return nil, wrapErr(exs, "parse", "row[%d] %v", idx, err)
 		}
-		openInterest, err := data.ParseJSONFloat(item.OpenInterest, "sumOpenInterest")
+		openInterest, err := source.ParseJSONFloat(item.OpenInterest, "sumOpenInterest")
 		if err != nil {
 			return nil, wrapErr(exs, "parse", "row[%d] %v", idx, err)
 		}
-		openInterestValue, err := data.ParseJSONFloat(item.OpenInterestValue, "sumOpenInterestValue")
+		openInterestValue, err := source.ParseJSONFloat(item.OpenInterestValue, "sumOpenInterestValue")
 		if err != nil {
 			return nil, wrapErr(exs, "parse", "row[%d] %v", idx, err)
 		}
-		circulatingSupply, err := data.ParseJSONFloat(item.CirculatingSupply, "CMCCirculatingSupply")
+		circulatingSupply, err := source.ParseJSONFloat(item.CirculatingSupply, "CMCCirculatingSupply")
 		if err != nil {
 			return nil, wrapErr(exs, "parse", "row[%d] %v", idx, err)
 		}
@@ -178,13 +188,13 @@ func cloneParams(params map[string]interface{}) map[string]interface{} {
 	return cp
 }
 
-func binanceSymbol(symbol string) (string, error) {
+func binanceSymbol(venue banexg.Venue, symbol string) (string, error) {
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
 		return "", fmt.Errorf("symbol is required")
 	}
-	if exg.Default != nil {
-		if market, err := exg.Default.GetMarket(symbol); err == nil && market != nil && market.ID != "" {
+	if venue != nil {
+		if market, err := venue.GetMarket(symbol); err == nil && market != nil && market.ID != "" {
 			return market.ID, nil
 		}
 	}
@@ -196,7 +206,7 @@ func binanceSymbol(symbol string) (string, error) {
 	return baseQuote, nil
 }
 
-func wrapErr(exs *orm.ExSymbol, phase, format string, args ...any) error {
+func wrapErr(exs *orm.Instrument, phase, format string, args ...any) error {
 	symbol := ""
 	if exs != nil {
 		symbol = exs.Symbol

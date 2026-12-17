@@ -2,7 +2,6 @@ package ma
 
 import (
 	"github.com/banbox/banbot/config"
-	"github.com/banbox/banbot/core"
 	"github.com/banbox/banbot/strat"
 	"github.com/banbox/banexg/log"
 	"github.com/banbox/banexg/utils"
@@ -24,25 +23,27 @@ body: {
 
 func PostApi(p *config.RunPolicyConfig) *strat.TradeStrat {
 	return &strat.TradeStrat{
-		WarmupNum: 100,
-		OnData: func(_ *strat.StratJob, _ strat.DataEvent) {
-			// do nothing
+		Spec: strat.Spec{
+			WarmupNum: 100,
 		},
-		OnPostApi: func(client *core.ApiClient, msg map[string]interface{}, jobs map[string]map[string]*strat.StratJob) error {
-			action := utils.PopMapVal(msg, "action", "")
-			for acc, pairMap := range jobs {
-				for pairTF, job := range pairMap {
-					if action == "openLong" {
-						log.Info("open long from api", zap.String("acc", acc), zap.String("pairTF", pairTF))
-						job.OpenOrder(&strat.EnterReq{
-							Tag: "long",
-						})
-					} else {
-						log.Warn("unknown action", zap.String("action", action))
+		Handlers: strat.Handlers{
+			OnData: func(_ *strat.StratJob, _ *strat.DataEvent) {
+				// do nothing
+			},
+			OnPostApi: func(client *strat.ApiCaller, msg map[string]interface{}, jobs map[string]map[string]*strat.StratJob) error {
+				action := utils.PopMapVal(msg, "action", "")
+				for acc, pairMap := range jobs {
+					for pairTF, job := range pairMap {
+						if action == "openLong" {
+							log.Info("open long from api", zap.String("acc", acc), zap.String("pairTF", pairTF))
+							job.Enter(strat.Long, strat.Tag("long"), strat.Quiet())
+						} else {
+							log.Warn("unknown action", zap.String("action", action))
+						}
 					}
 				}
-			}
-			return nil
+				return nil
+			},
 		},
 	}
 }
