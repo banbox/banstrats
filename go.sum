@@ -14,8 +14,8 @@ github.com/anyongjin/go-bayesopt v1.0.2 h1:845NHAdxk4x1FxeOS5McoaWO33ZfE2AR434j9
 github.com/anyongjin/go-bayesopt v1.0.2/go.mod h1:KB64n3O9sPBql6pPnOKh0w8bnOSG1TIMNb+9c/9iQs0=
 github.com/bahlo/generic-list-go v0.2.0 h1:5sz/EEAK+ls5wF+NeqDpk5+iNdMDXrh3z3nPnH1Wvgk=
 github.com/bahlo/generic-list-go v0.2.0/go.mod h1:2KvAjgMlE5NNynlg/5iLrrCCZ2+5xWbdbCW3pNTGyYg=
-github.com/banbox/banbot v1.0.3 h1:X5pd4jBUSVAe/SMZydFKRLnvW7WbYhfr9UigSk0GMxk=
-github.com/banbox/banbot v1.0.3/go.mod h1:2WCnWR49pqUWkUO2DndmpW9jt/R/HWdT78DHvGVGrms=
+github.com/banbox/banbot v1.0.8 h1:DCAFRPfMddM+3u1dOX5OGSrQIPOzxF5u5r9xcrMheUc=
+github.com/banbox/banbot v1.0.8/go.mod h1:2WCnWR49pqUWkUO2DndmpW9jt/R/HWdT78DHvGVGrms=
 github.com/banbox/banexg v1.0.1 h1:lYMYLk9xnAkgsiWNENG8M9XgbSaybVKqgb8lgxLdMi0=
 github.com/banbox/banexg v1.0.1/go.mod h1:wKb1bd8CcVUlrV9Y/v8pzErz0XWT8Vcj4chmgkA6edg=
 github.com/banbox/banta v0.5.1 h1:GSqgRgD+R8dTrB4xTsZ9GtrN//0j/k/QGMTL2Ei5Iqw=
