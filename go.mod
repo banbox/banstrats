@@ -7,7 +7,7 @@ toolchain go1.26.8
 //replace github.com/banbox/banexg => ../banexg
 
 require (
-	github.com/banbox/banbot v1.0.8
+	github.com/banbox/banbot v1.0.9
 	github.com/banbox/banexg v1.0.1
 	github.com/banbox/banta v0.5.1
 	github.com/spf13/cobra v1.10.2
