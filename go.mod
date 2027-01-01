@@ -7,9 +7,9 @@ toolchain go1.26.8
 //replace github.com/banbox/banexg => ../banexg
 
 require (
-	github.com/banbox/banbot v1.0.11
-	github.com/banbox/banexg v1.0.1
-	github.com/banbox/banta v0.5.1
+	github.com/banbox/banbot v1.1.0
+	github.com/banbox/banexg v1.0.6
+	github.com/banbox/banta v0.5.2
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/zap v1.28.0
 	gonum.org/v1/gonum v0.17.0
@@ -17,10 +17,10 @@ require (
 )
 
 require (
-	github.com/bits-and-blooms/bitset v1.14.2 // indirect
+	github.com/bits-and-blooms/bitset v1.20.0 // indirect
 	github.com/clipperhouse/displaywidth v0.10.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.6.0 // indirect
-	github.com/consensys/gnark-crypto v0.12.2-0.20240215234832-d72fcb379d3e // indirect
+	github.com/consensys/gnark-crypto v0.18.1 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84 // indirect
@@ -52,7 +52,7 @@ require (
 	github.com/c-bata/goptuna v0.9.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
-	github.com/cloudwego/eino v0.9.22 // indirect
+	github.com/cloudwego/eino v0.9.24 // indirect
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13 // indirect
 	github.com/cloudwego/eino-ext/libs/acl/openai v0.1.17 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
